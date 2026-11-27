@@ -5,6 +5,9 @@ import (
 	"bytes"
 	"compress/gzip"
 	"embed"
+	"runtime"
+	"runtime/debug"
+	"slices"
 	"strings"
 	"unicode"
 )
@@ -13,8 +16,8 @@ import (
 var dictFS embed.FS
 
 type Detector struct {
-	enWords map[string]struct{}
-	ruWords map[string]struct{}
+	enHashes []uint64
+	ruHashes []uint64
 }
 
 func NewDetector() (*Detector, error) {
@@ -26,13 +29,28 @@ func NewDetector() (*Detector, error) {
 	if err != nil {
 		return nil, err
 	}
+	runtime.GC()
+	debug.FreeOSMemory()
 	return &Detector{
-		enWords: en,
-		ruWords: ru,
+		enHashes: en,
+		ruHashes: ru,
 	}, nil
 }
 
-func loadGzDict(path string) (map[string]struct{}, error) {
+func fnv1a64(s string) uint64 {
+	const (
+		offset64 = 14695981039346656037
+		prime64  = 1099511628211
+	)
+	var h uint64 = offset64
+	for i := 0; i < len(s); i++ {
+		h ^= uint64(s[i])
+		h *= prime64
+	}
+	return h
+}
+
+func loadGzDict(path string) ([]uint64, error) {
 	data, err := dictFS.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -43,15 +61,24 @@ func loadGzDict(path string) (map[string]struct{}, error) {
 	}
 	defer gr.Close()
 
-	words := make(map[string]struct{}, 55000)
+	hashes := make([]uint64, 0, 50500)
 	scanner := bufio.NewScanner(gr)
 	for scanner.Scan() {
 		w := strings.TrimSpace(scanner.Text())
 		if w != "" {
-			words[w] = struct{}{}
+			hashes = append(hashes, fnv1a64(w))
 		}
 	}
-	return words, scanner.Err()
+	if err := scanner.Err(); err != nil {
+		return nil, err
+	}
+	slices.Sort(hashes)
+	return hashes, nil
+}
+
+func hasWord(hashes []uint64, word string) bool {
+	_, found := slices.BinarySearch(hashes, fnv1a64(word))
+	return found
 }
 
 // Short 2-letter abbreviations / tech terms that should never be auto-switched from EN to RU
@@ -155,17 +182,17 @@ func (d *Detector) ShouldSwitch(keys []KeyPress, curLang Lang) (Lang, bool) {
 
 	// 1. Dictionary check
 	if curLang == LangEN {
-		if _, ok := d.enWords[curLower]; ok {
+		if hasWord(d.enHashes, curLower) {
 			return curLang, false
 		}
-		if _, ok := d.ruWords[altLower]; ok {
+		if hasWord(d.ruHashes, altLower) {
 			return LangRU, true
 		}
 	} else {
-		if _, ok := d.ruWords[curLower]; ok {
+		if hasWord(d.ruHashes, curLower) {
 			return curLang, false
 		}
-		if _, ok := d.enWords[altLower]; ok {
+		if hasWord(d.enHashes, altLower) {
 			return LangEN, true
 		}
 	}
