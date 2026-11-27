@@ -1,0 +1,296 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"compress/gzip"
+	"embed"
+	"strings"
+	"unicode"
+)
+
+//go:embed dicts/*.gz
+var dictFS embed.FS
+
+type Detector struct {
+	enWords map[string]struct{}
+	ruWords map[string]struct{}
+}
+
+func NewDetector() (*Detector, error) {
+	en, err := loadGzDict("dicts/en.txt.gz")
+	if err != nil {
+		return nil, err
+	}
+	ru, err := loadGzDict("dicts/ru.txt.gz")
+	if err != nil {
+		return nil, err
+	}
+	return &Detector{
+		enWords: en,
+		ruWords: ru,
+	}, nil
+}
+
+func loadGzDict(path string) (map[string]struct{}, error) {
+	data, err := dictFS.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	gr, err := gzip.NewReader(bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	defer gr.Close()
+
+	words := make(map[string]struct{}, 55000)
+	scanner := bufio.NewScanner(gr)
+	for scanner.Scan() {
+		w := strings.TrimSpace(scanner.Text())
+		if w != "" {
+			words[w] = struct{}{}
+		}
+	}
+	return words, scanner.Err()
+}
+
+// Short 2-letter abbreviations / tech terms that should never be auto-switched from EN to RU
+var safeShortEN = map[string]bool{
+	"cd": true, "ls": true, "rm": true, "cp": true, "mv": true,
+	"id": true, "ip": true, "ui": true, "ux": true, "db": true,
+	"os": true, "pc": true, "tv": true, "hr": true, "pr": true,
+	"qa": true, "pm": true, "js": true, "ts": true, "go": true,
+	"py": true, "rb": true, "rs": true, "sh": true, "ok": true,
+	"hi": true, "io": true, "ai": true, "ml": true, "ci": true,
+	"vs": true, "mr": true, "ms": true, "dr": true,
+}
+
+// Common 2-letter Russian words when typed in EN layout
+var forceSwitch2ENtoRU = map[string]bool{
+	"yt": true, // не
+	"lf": true, // да
+	"yf": true, // на
+	"jy": true, // он
+	"gj": true, // по
+	"ns": true, // ты
+	"vs": false, // конфликт с vs (versus) - не трогаем
+	"ds": true, // вы
+	"nj": true, // то
+	"pf": true, // за
+	"yj": true, // но
+	"bp": true, // из
+	"jn": true, // от
+	"lj": true, // до
+	"dj": true, // во
+	"cj": true, // со
+	"ye": true, // ну
+	"kb": true, // ли
+	",s": true, // бы
+	";t": true, // же
+	"ne": true, // ту
+	"jr": true, // ок
+}
+
+// Common 2-letter English words when typed in RU layout
+var forceSwitch2RUtoEN = map[string]bool{
+	"рш": true, // hi
+	"тщ": true, // no
+	"пщ": true, // go
+	"вщ": true, // do
+	"ша": true, // if
+	"шт": true, // in
+	"шы": true, // is
+	"ше": true, // it
+	"ещ": true, // to
+	"ща": true, // of
+	"щт": true, // on
+	"щк": true, // or
+	"гз": true, // up
+	"ьн": true, // my
+	"ьу": true, // me
+	"цу": true, // we
+	"ру": true, // he
+	"ин": true, // by
+	"фы": true, // as
+	"фе": true, // at
+	"щл": true, // ok
+}
+
+func (d *Detector) ShouldSwitch(keys []KeyPress, curLang Lang) (Lang, bool) {
+	if len(keys) < 2 {
+		return curLang, false
+	}
+
+	curStr := wordToString(keys, curLang)
+	altLang := LangRU
+	if curLang == LangRU {
+		altLang = LangEN
+	}
+	altStr := wordToString(keys, altLang)
+
+	curLower := strings.ToLower(curStr)
+	altLower := strings.ToLower(altStr)
+
+	// 2-letter handling
+	if len(keys) == 2 {
+		if curLang == LangEN {
+			if safeShortEN[curLower] {
+				return curLang, false
+			}
+			if forceSwitch2ENtoRU[curLower] {
+				return LangRU, true
+			}
+		} else if curLang == LangRU {
+			if forceSwitch2RUtoEN[curLower] {
+				return LangEN, true
+			}
+		}
+		return curLang, false
+	}
+
+	// Skip ALL-CAPS abbreviations in EN unless they contain non-letter OEM keys (like [, ], ;, ', ,, .)
+	if isAllUpper(curStr) && !hasNonLetterOEM(keys, curLang) {
+		return curLang, false
+	}
+
+	// 1. Dictionary check
+	if curLang == LangEN {
+		if _, ok := d.enWords[curLower]; ok {
+			return curLang, false
+		}
+		if _, ok := d.ruWords[altLower]; ok {
+			return LangRU, true
+		}
+	} else {
+		if _, ok := d.ruWords[curLower]; ok {
+			return curLang, false
+		}
+		if _, ok := d.enWords[altLower]; ok {
+			return LangEN, true
+		}
+	}
+
+	// 2. Heuristics for words not in dictionary (rare forms, slang, typos)
+	if curLang == LangEN {
+		// Check if word contains RU-only OEM letters like х, ъ, ж, э, б, ю, ё
+		// (except valid English apostrophe contractions like don't, it's, i'm, we're, etc.)
+		if hasNonLetterOEM(keys, LangEN) && !isLikelyEnglishContraction(curLower) {
+			if hasRuVowel(altLower) {
+				return LangRU, true
+			}
+		}
+		// No EN vowels in >=4 letter word, but has RU vowels when converted
+		if len([]rune(curLower)) >= 4 && !hasEnVowel(curLower) && hasRuVowel(altLower) {
+			return LangRU, true
+		}
+		// Impossible EN clusters
+		if hasImpossibleEN(curLower) && hasRuVowel(altLower) {
+			return LangRU, true
+		}
+	} else {
+		// RU word starting with ъ, ь, ы is almost certainly EN
+		runes := []rune(curLower)
+		if len(runes) >= 3 && (runes[0] == 'ъ' || runes[0] == 'ь' || runes[0] == 'ы') && hasEnVowel(altLower) {
+			return LangEN, true
+		}
+		// No RU vowels in >=3 letter word, but has EN vowels when converted
+		if len(runes) >= 3 && !hasRuVowel(curLower) && hasEnVowel(altLower) {
+			return LangEN, true
+		}
+		// Impossible RU clusters
+		if hasImpossibleRU(curLower) && hasEnVowel(altLower) {
+			return LangEN, true
+		}
+	}
+
+	return curLang, false
+}
+
+func isAllUpper(s string) bool {
+	hasUpper := false
+	for _, r := range s {
+		if unicode.IsLetter(r) {
+			if !unicode.IsUpper(r) {
+				return false
+			}
+			hasUpper = true
+		}
+	}
+	return hasUpper
+}
+
+func hasNonLetterOEM(keys []KeyPress, lang Lang) bool {
+	for _, k := range keys {
+		if lang == LangEN {
+			switch k.VK {
+			case 0xBA, 0xBC, 0xBE, 0xC0, 0xDB, 0xDD, 0xDE:
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isLikelyEnglishContraction(s string) bool {
+	if !strings.ContainsRune(s, '\'') {
+		return false
+	}
+	suffixes := []string{"'t", "'s", "'m", "'re", "'ll", "'ve", "'d"}
+	for _, suf := range suffixes {
+		if strings.HasSuffix(s, suf) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasEnVowel(s string) bool {
+	for _, r := range s {
+		switch r {
+		case 'a', 'e', 'i', 'o', 'u', 'y':
+			return true
+		}
+	}
+	return false
+}
+
+func hasRuVowel(s string) bool {
+	for _, r := range s {
+		switch r {
+		case 'а', 'е', 'ё', 'и', 'о', 'у', 'ы', 'э', 'ю', 'я':
+			return true
+		}
+	}
+	return false
+}
+
+var impossibleENPrefixes = []string{
+	"ghb", "ghj", "ctq", "rfr", "xtk", "pfq", "dtcm", "rjulf", "njulf",
+	"zdy", "cjd", "gjv", "rfp", "dtl", "xnj", "djn", "ytv", "jly", "vjq",
+	"ndj", "cdj", "xfc", "uhf", "ghf", "gjc", "rnj", "gjx", "gjz", "gjg",
+	"gjl", "gjr", "gjn", "gjd", "gjh", "ghl", "ghv", "ghp", "gfh", "pfy",
+	"pfv", "pfd", "pfc", "pfu", "pfr", "pfp", "pfh", "pfj", "pfn", "pfz",
+}
+
+func hasImpossibleEN(s string) bool {
+	for _, p := range impossibleENPrefixes {
+		if strings.HasPrefix(s, p) {
+			return true
+		}
+	}
+	return false
+}
+
+var impossibleRUPatterns = []string{
+	"щк", "йц", "фз", "ьу", "ьф", "тщ", "пщ", "вщ", "кш", "дш", "зк",
+	"рудд", "цщк", "ыйд", "пше", "срф", "знер", "тз", "пл",
+}
+
+func hasImpossibleRU(s string) bool {
+	for _, p := range impossibleRUPatterns {
+		if strings.Contains(s, p) {
+			return true
+		}
+	}
+	return false
+}

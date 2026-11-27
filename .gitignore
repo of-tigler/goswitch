@@ -1,0 +1,5 @@
+GoSwitch.exe
+config.json
+goswitch.log
+*.exe
+*.log
