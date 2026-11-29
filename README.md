@@ -1,5 +1,9 @@
 # GoSwitch
 
+![Go](https://img.shields.io/badge/Go-1.26+-00ADD8?logo=go&logoColor=white)
+![Platform](https://img.shields.io/badge/Platform-Windows-0078D6?logo=windows&logoColor=white)
+![License](https://img.shields.io/badge/License-MIT-green.svg)
+
 Лёгкий нативный автопереключатель раскладки клавиатуры **EN ↔ RU** для Windows на языке Go (без сторонних GUI-фреймворков, .NET и CGO).
 
 A lightweight native **EN ↔ RU** keyboard layout auto-switcher for Windows written in Go (zero external GUI frameworks, no .NET, no CGO).
@@ -18,6 +22,18 @@ A lightweight native **EN ↔ RU** keyboard layout auto-switcher for Windows wri
   - Динамическая иконка `GS` (синяя — активно, серая — пауза).
   - Меню по ПКМ: вкл/выкл автопереключения, **Запускать с Windows (автозапуск)**, открытие `config.json`, окно **О приложении**, выход.
 - **Исключения по процессам и словам / Process & Word Exceptions:** настраиваются в `config.json` рядом с `GoSwitch.exe`.
+
+## Установка / Installation
+
+1. Скачайте `GoSwitch.exe` со страницы **Releases** (или соберите из исходников).
+2. Поместите `GoSwitch.exe` в любую удобную папку (рядом будет автоматически создан `config.json`).
+3. Запустите `GoSwitch.exe` — в системном трее появится синяя иконка `GS`.
+
+## Безопасность и приватность / Security & Privacy
+
+- **100% локальная работа:** `GoSwitch` использует стандартный WinAPI-хук `WH_KEYBOARD_LL` исключительно в оперативной памяти для анализа текущего слова.
+- **Ноль сетевой активности:** программа не делает ни одного сетевого запроса, не содержит телеметрии и не сохраняет историю нажатий клавиш.
+- **Прозрачный код:** весь исходный код открыт и собирается без сторонних бинарников или скрытых DLL.
 
 ## Сборка из исходников / Building from Source
 
