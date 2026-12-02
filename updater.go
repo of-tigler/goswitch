@@ -1,12 +1,15 @@
 package main
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -66,9 +69,56 @@ func isNewerVersion(remote, current string) bool {
 	return rPat > cPat
 }
 
+func isLocalOrUNCPath(p string) bool {
+	return strings.HasPrefix(p, `\\`) || (len(p) >= 2 && p[1] == ':') || strings.HasPrefix(strings.ToLower(p), "file://")
+}
+
+func fileSHA256(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return nil, err
+	}
+	return h.Sum(nil), nil
+}
+
+func checkLocalUpdate(updatePath string) (string, string, bool, error) {
+	p := strings.TrimPrefix(updatePath, "file://")
+	info, err := os.Stat(p)
+	if err != nil {
+		return "", "", false, err
+	}
+	if info.IsDir() {
+		p = filepath.Join(p, "GoSwitch.exe")
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return "", "", false, err
+	}
+	curHash, err := fileSHA256(exe)
+	if err != nil {
+		return "", "", false, err
+	}
+	newHash, err := fileSHA256(p)
+	if err != nil {
+		return "", "", false, err
+	}
+	if bytes.Equal(curHash, newHash) {
+		return AppVersion, p, false, nil
+	}
+	return "новая сборка", p, true, nil
+}
+
 func checkForUpdate(updateURL, token string) (string, string, bool, error) {
 	if strings.TrimSpace(updateURL) == "" {
 		return "", "", false, fmt.Errorf("update_url не задан")
+	}
+	if isLocalOrUNCPath(updateURL) {
+		return checkLocalUpdate(updateURL)
 	}
 	client := &http.Client{Timeout: 10 * time.Second}
 	req, err := http.NewRequest(http.MethodGet, updateURL, nil)
@@ -131,43 +181,69 @@ func downloadAndApplyUpdate(downloadURL, token string) error {
 		return err
 	}
 
-	client := &http.Client{Timeout: 60 * time.Second}
-	req, err := http.NewRequest(http.MethodGet, downloadURL, nil)
-	if err != nil {
-		return err
-	}
-	if token != "" {
-		req.Header.Set("Authorization", "token "+token)
-	}
-
-	resp, err := client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("ошибка скачивания (%d)", resp.StatusCode)
-	}
-
 	newPath := exe + ".new"
-	f, err := os.OpenFile(newPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0755)
-	if err != nil {
-		return err
-	}
-	n, copyErr := io.Copy(f, resp.Body)
-	closeErr := f.Close()
-	if copyErr != nil {
-		_ = os.Remove(newPath)
-		return copyErr
-	}
-	if closeErr != nil {
-		_ = os.Remove(newPath)
-		return closeErr
-	}
-	if n < 1024 {
-		_ = os.Remove(newPath)
-		return fmt.Errorf("скачанный файл слишком мал (%d байт)", n)
+	if isLocalOrUNCPath(downloadURL) {
+		srcPath := strings.TrimPrefix(downloadURL, "file://")
+		srcF, err := os.Open(srcPath)
+		if err != nil {
+			return err
+		}
+		dstF, err := os.OpenFile(newPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0755)
+		if err != nil {
+			_ = srcF.Close()
+			return err
+		}
+		n, copyErr := io.Copy(dstF, srcF)
+		_ = srcF.Close()
+		closeErr := dstF.Close()
+		if copyErr != nil || closeErr != nil || n < 1024 {
+			_ = os.Remove(newPath)
+			if copyErr != nil {
+				return copyErr
+			}
+			if closeErr != nil {
+				return closeErr
+			}
+			return fmt.Errorf("файл обновления слишком мал (%d байт)", n)
+		}
+	} else {
+		client := &http.Client{Timeout: 60 * time.Second}
+		req, err := http.NewRequest(http.MethodGet, downloadURL, nil)
+		if err != nil {
+			return err
+		}
+		if token != "" {
+			req.Header.Set("Authorization", "token "+token)
+		}
+
+		resp, err := client.Do(req)
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+
+		if resp.StatusCode != http.StatusOK {
+			return fmt.Errorf("ошибка скачивания (%d)", resp.StatusCode)
+		}
+
+		f, err := os.OpenFile(newPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0755)
+		if err != nil {
+			return err
+		}
+		n, copyErr := io.Copy(f, resp.Body)
+		closeErr := f.Close()
+		if copyErr != nil {
+			_ = os.Remove(newPath)
+			return copyErr
+		}
+		if closeErr != nil {
+			_ = os.Remove(newPath)
+			return closeErr
+		}
+		if n < 1024 {
+			_ = os.Remove(newPath)
+			return fmt.Errorf("скачанный файл слишком мал (%d байт)", n)
+		}
 	}
 
 	// Verify PE ("MZ") header so HTML/error responses never replace the binary
