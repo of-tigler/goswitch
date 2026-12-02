@@ -17,7 +17,7 @@ import (
 
 const (
 	AppVersion       = "v1.2.0"
-	DefaultUpdateURL = "http://201.8.90.210:3000/api/v1/repos/master/goswitch/releases/latest"
+	DefaultUpdateURL = "https://api.github.com/repos/of-tigler/goswitch/releases/latest"
 )
 
 type releaseAsset struct {
