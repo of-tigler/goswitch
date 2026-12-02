@@ -5,6 +5,9 @@ import (
 	"bytes"
 	"compress/gzip"
 	"embed"
+	"io"
+	"os"
+	"path/filepath"
 	"runtime"
 	"runtime/debug"
 	"slices"
@@ -18,6 +21,29 @@ var dictFS embed.FS
 type Detector struct {
 	enHashes []uint64
 	ruHashes []uint64
+	userEN   map[string]bool
+	userRU   map[string]bool
+}
+
+func getUserDictPath() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return "user_dict.txt"
+	}
+	return filepath.Join(filepath.Dir(exe), "user_dict.txt")
+}
+
+func ensureDefaultUserDict(path string) {
+	if _, err := os.Stat(path); err == nil {
+		return
+	}
+	const template = "# Пользовательский словарь GoSwitch (по одному слову на строку)\n" +
+		"# Строки, начинающиеся с # или //, игнорируются.\n" +
+		"# Слова на латинице защищаются от переключения на русский, а на кириллице — от переключения на английский.\n" +
+		"# Примеры:\n" +
+		"# kubernetes\n" +
+		"# докер\n"
+	_ = os.WriteFile(path, []byte(template), 0644)
 }
 
 func NewDetector() (*Detector, error) {
@@ -34,7 +60,66 @@ func NewDetector() (*Detector, error) {
 	return &Detector{
 		enHashes: en,
 		ruHashes: ru,
+		userEN:   make(map[string]bool),
+		userRU:   make(map[string]bool),
 	}, nil
+}
+
+func (d *Detector) LoadUserDict(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	defer f.Close()
+	return d.LoadUserDictFromReader(f)
+}
+
+func (d *Detector) LoadUserDictFromReader(r io.Reader) error {
+	scanner := bufio.NewScanner(r)
+	addedEN := false
+	addedRU := false
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "//") {
+			continue
+		}
+		w := strings.ToLower(line)
+		hasCyr := false
+		hasLat := false
+		for _, ch := range w {
+			if unicode.Is(unicode.Cyrillic, ch) {
+				hasCyr = true
+			} else if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') {
+				hasLat = true
+			}
+		}
+		if hasCyr {
+			if !d.userRU[w] {
+				d.userRU[w] = true
+				d.ruHashes = append(d.ruHashes, fnv1a64(w))
+				addedRU = true
+			}
+		} else if hasLat {
+			if !d.userEN[w] {
+				d.userEN[w] = true
+				d.enHashes = append(d.enHashes, fnv1a64(w))
+				addedEN = true
+			}
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return err
+	}
+	if addedEN {
+		slices.Sort(d.enHashes)
+	}
+	if addedRU {
+		slices.Sort(d.ruHashes)
+	}
+	return nil
 }
 
 func fnv1a64(s string) uint64 {
@@ -161,14 +246,17 @@ func (d *Detector) ShouldSwitch(keys []KeyPress, curLang Lang) (Lang, bool) {
 	// 2-letter handling
 	if len(keys) == 2 {
 		if curLang == LangEN {
-			if safeShortEN[curLower] {
+			if d.userEN[curLower] || safeShortEN[curLower] {
 				return curLang, false
 			}
-			if forceSwitch2ENtoRU[curLower] {
+			if d.userRU[altLower] || forceSwitch2ENtoRU[curLower] {
 				return LangRU, true
 			}
 		} else if curLang == LangRU {
-			if forceSwitch2RUtoEN[curLower] {
+			if d.userRU[curLower] {
+				return curLang, false
+			}
+			if d.userEN[altLower] || forceSwitch2RUtoEN[curLower] {
 				return LangEN, true
 			}
 		}

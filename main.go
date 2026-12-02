@@ -3,7 +3,6 @@ package main
 import (
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"syscall"
@@ -16,8 +15,9 @@ const (
 	menuToggleEnabled   = 1001
 	menuToggleAutostart = 1002
 	menuOpenConfig      = 1003
-	menuAbout           = 1004
-	menuExit            = 1005
+	menuCheckUpdate     = 1004
+	menuAbout           = 1005
+	menuExit            = 1006
 )
 
 var (
@@ -98,13 +98,15 @@ func showTrayMenu(hwnd uintptr) {
 
 	sEnabled, _ := syscall.UTF16PtrFromString("Автопереключение (вкл/выкл)")
 	sAuto, _ := syscall.UTF16PtrFromString("Запускать с Windows (автозапуск)")
-	sConfig, _ := syscall.UTF16PtrFromString("Настройки и исключения (config.json)")
+	sConfig, _ := syscall.UTF16PtrFromString("Настройки...")
+	sUpdate, _ := syscall.UTF16PtrFromString("Проверить обновления...")
 	sAbout, _ := syscall.UTF16PtrFromString("О приложении")
 	sExit, _ := syscall.UTF16PtrFromString("Выход")
 
 	procAppendMenuW.Call(hMenu, enabledFlags, menuToggleEnabled, uintptr(unsafe.Pointer(sEnabled)))
 	procAppendMenuW.Call(hMenu, autoFlags, menuToggleAutostart, uintptr(unsafe.Pointer(sAuto)))
 	procAppendMenuW.Call(hMenu, MF_STRING, menuOpenConfig, uintptr(unsafe.Pointer(sConfig)))
+	procAppendMenuW.Call(hMenu, MF_STRING, menuCheckUpdate, uintptr(unsafe.Pointer(sUpdate)))
 	procAppendMenuW.Call(hMenu, MF_SEPARATOR, 0, 0)
 	procAppendMenuW.Call(hMenu, MF_STRING, menuAbout, uintptr(unsafe.Pointer(sAbout)))
 	procAppendMenuW.Call(hMenu, MF_STRING, menuExit, uintptr(unsafe.Pointer(sExit)))
@@ -121,7 +123,9 @@ func showTrayMenu(hwnd uintptr) {
 	case menuToggleAutostart:
 		setAutostart(!isAutostartEnabled())
 	case menuOpenConfig:
-		_ = exec.Command("notepad.exe", getConfigPath()).Start()
+		openSettingsWindow()
+	case menuCheckUpdate:
+		go checkUpdateInteractive(hwnd)
 	case menuAbout:
 		showAboutDialog(hwnd)
 	case menuExit:
@@ -129,17 +133,51 @@ func showTrayMenu(hwnd uintptr) {
 	}
 }
 
+func checkUpdateInteractive(hwnd uintptr) {
+	cfg := globalSwitcher.GetConfig()
+	remoteVer, dlURL, hasUpdate, err := checkForUpdate(cfg.UpdateURL, cfg.UpdateToken)
+	title, _ := syscall.UTF16PtrFromString("Обновление GoSwitch")
+	if err != nil {
+		msg, _ := syscall.UTF16PtrFromString(fmt.Sprintf("Не удалось проверить обновления:\n%v", err))
+		procMessageBoxW.Call(hwnd, uintptr(unsafe.Pointer(msg)), uintptr(unsafe.Pointer(title)), 0x10030) // MB_ICONWARNING | MB_SETFOREGROUND
+		return
+	}
+	if !hasUpdate {
+		msg, _ := syscall.UTF16PtrFromString(fmt.Sprintf("У вас установлена актуальная версия GoSwitch (%s).", AppVersion))
+		procMessageBoxW.Call(hwnd, uintptr(unsafe.Pointer(msg)), uintptr(unsafe.Pointer(title)), 0x10040) // MB_ICONINFORMATION | MB_SETFOREGROUND
+		return
+	}
+	prompt, _ := syscall.UTF16PtrFromString(fmt.Sprintf("Доступна новая версия GoSwitch: %s (текущая %s).\n\nОбновить и перезапустить сейчас?", remoteVer, AppVersion))
+	// MB_YESNO (0x4) | MB_ICONQUESTION (0x20) | MB_SETFOREGROUND (0x10000)
+	res, _, _ := procMessageBoxW.Call(hwnd, uintptr(unsafe.Pointer(prompt)), uintptr(unsafe.Pointer(title)), 0x10024)
+	if res != 6 { // IDYES = 6
+		return
+	}
+	if err := downloadAndApplyUpdate(dlURL, cfg.UpdateToken); err != nil {
+		msg, _ := syscall.UTF16PtrFromString(fmt.Sprintf("Ошибка при установке обновления:\n%v", err))
+		procMessageBoxW.Call(hwnd, uintptr(unsafe.Pointer(msg)), uintptr(unsafe.Pointer(title)), 0x10010) // MB_ICONERROR | MB_SETFOREGROUND
+		return
+	}
+	procPostMessageW.Call(hwnd, WM_CLOSE, 0, 0)
+}
+
 func showAboutDialog(hwnd uintptr) {
 	title, _ := syscall.UTF16PtrFromString("О приложении GoSwitch")
 	msgText := fmt.Sprintf(
-		"GoSwitch v1.0\n"+
+		"GoSwitch %s\n"+
 			"Лёгкий нативный автопереключатель раскладки EN ↔ RU на Go.\n\n"+
+			"Статистика текущей сессии:\n"+
+			"• Исправлено слов: %d\n\n"+
 			"Возможности:\n"+
-			"• Автоматическое исправление раскладки по словарям (~100 000 слов) и эвристике.\n"+
+			"• Автоматическое исправление раскладки по словарям (~100 000 слов + user_dict.txt) и эвристике.\n"+
 			"• Клавиша Pause/Break — ручной перевод слова или откат последнего автопереключения (с добавлением в исключения).\n"+
-			"• Аббревиатуры в ВЕРХНЕМ РЕГИСТРЕ не переключаются.\n\n"+
-			"Файл настроек и исключений:\n%s",
+			"• Автопауза в полноэкранных приложениях и играх (Game Mode).\n\n"+
+			"Файл настроек и исключений:\n%s\n"+
+			"Пользовательский словарь:\n%s",
+		AppVersion,
+		globalSwitcher.SwitchCount(),
 		getConfigPath(),
+		getUserDictPath(),
 	)
 	text, _ := syscall.UTF16PtrFromString(msgText)
 	// MB_OK (0x0) | MB_ICONINFORMATION (0x40) | MB_SETFOREGROUND (0x10000)
@@ -153,6 +191,9 @@ func wndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			showTrayMenu(hwnd)
 		}
 		return 0
+	case WM_UPDATE_TRAY:
+		updateTrayIcon(hwnd)
+		return 0
 	case WM_DESTROY:
 		procPostQuitMessage.Call(0)
 		return 0
@@ -161,16 +202,29 @@ func wndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	return ret
 }
 
+func formatTrayTip() string {
+	count := int64(0)
+	enabled := true
+	if globalSwitcher != nil {
+		count = globalSwitcher.SwitchCount()
+		enabled = globalSwitcher.IsEnabled()
+	}
+	state := "ВКЛ"
+	if !enabled {
+		state = "ВЫКЛ"
+	}
+	return fmt.Sprintf("GoSwitch: %s | Исправлено: %d", state, count)
+}
+
 func updateTrayIcon(hwnd uintptr) {
 	var nid NOTIFYICONDATAW
 	nid.CbSize = uint32(unsafe.Sizeof(nid))
 	nid.HWnd = hwnd
 	nid.UID = 1
 	nid.UFlags = NIF_TIP | NIF_ICON
-	tip := "GoSwitch: Автопереключение ВКЛ"
+	tip := formatTrayTip()
 	nid.HIcon = iconActive
 	if !globalSwitcher.IsEnabled() {
-		tip = "GoSwitch: Автопереключение ВЫКЛ"
 		nid.HIcon = iconPaused
 	}
 	tipUTF16, _ := syscall.UTF16FromString(tip)
@@ -194,10 +248,9 @@ func addTrayIcon(hwnd uintptr) {
 	nid.UID = 1
 	nid.UFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP
 	nid.UCallbackMessage = WM_TRAYICON
-	tip := "GoSwitch: Автопереключение ВКЛ"
+	tip := formatTrayTip()
 	nid.HIcon = iconActive
 	if !globalSwitcher.IsEnabled() {
-		tip = "GoSwitch: Автопереключение ВЫКЛ"
 		nid.HIcon = iconPaused
 	}
 	tipUTF16, _ := syscall.UTF16FromString(tip)
@@ -235,6 +288,7 @@ func logErr(format string, args ...any) {
 
 func main() {
 	runtime.LockOSThread()
+	cleanupOldBinary()
 	defer func() {
 		if r := recover(); r != nil {
 			logErr("PANIC: %v", r)
@@ -244,6 +298,11 @@ func main() {
 	if err != nil {
 		logErr("NewDetector error: %v", err)
 		return
+	}
+	userDictPath := getUserDictPath()
+	ensureDefaultUserDict(userDictPath)
+	if err := det.LoadUserDict(userDictPath); err != nil {
+		logErr("LoadUserDict error: %v", err)
 	}
 	cfg := loadConfig()
 	globalSwitcher = NewSwitcher(det, cfg)
@@ -264,6 +323,10 @@ func main() {
 
 	addTrayIcon(mainHWND)
 	defer removeTrayIcon(mainHWND)
+	globalSwitcher.onSwitch = func() {
+		procPostMessageW.Call(mainHWND, WM_UPDATE_TRAY, 0, 0)
+	}
+	startAutoUpdateLoop()
 
 	kbdHook, _, _ = procSetWindowsHookExW.Call(WH_KEYBOARD_LL, syscall.NewCallback(kbdHookProc), hInst, 0)
 	if kbdHook != 0 {
@@ -280,6 +343,11 @@ func main() {
 		ret, _, _ := procGetMessageW.Call(uintptr(unsafe.Pointer(&msg)), 0, 0, 0)
 		if int32(ret) <= 0 {
 			break
+		}
+		if settingsHWND != 0 {
+			if handled, _, _ := procIsDialogMessageW.Call(settingsHWND, uintptr(unsafe.Pointer(&msg))); handled != 0 {
+				continue
+			}
 		}
 		procTranslateMessage.Call(uintptr(unsafe.Pointer(&msg)))
 		procDispatchMessageW.Call(uintptr(unsafe.Pointer(&msg)))

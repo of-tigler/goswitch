@@ -1,6 +1,10 @@
 package main
 
 import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -91,5 +95,85 @@ func TestDetector(t *testing.T) {
 				t.Errorf("input %q converted to %q, want %q", tc.input, gotOut, tc.wantOut)
 			}
 		}
+	}
+}
+
+func TestUserDict(t *testing.T) {
+	det, err := NewDetector()
+	if err != nil {
+		t.Fatalf("NewDetector failed: %v", err)
+	}
+
+	userDictContent := `
+# Comment line
+// Another comment
+kubernetes
+докер
+lf
+`
+	if err := det.LoadUserDictFromReader(strings.NewReader(userDictContent)); err != nil {
+		t.Fatalf("LoadUserDictFromReader failed: %v", err)
+	}
+
+	// "lf" is normally force-switched to "да", but user added it to EN user dict -> should NOT switch
+	keys := strToKeyPresses("lf", LangEN)
+	if _, gotSwitch := det.ShouldSwitch(keys, LangEN); gotSwitch {
+		t.Errorf("expected user_dict EN 2-letter word 'lf' not to switch")
+	}
+
+	// "докер" typed in EN layout ("ljrth") -> should switch to RU
+	keys = strToKeyPresses("ljrth", LangEN)
+	gotLang, gotSwitch := det.ShouldSwitch(keys, LangEN)
+	if !gotSwitch || gotLang != LangRU || wordToString(keys, gotLang) != "докер" {
+		t.Errorf("expected 'ljrth' -> 'докер' (RU), got switch=%v lang=%v out=%q", gotSwitch, gotLang, wordToString(keys, gotLang))
+	}
+
+	// "kubernetes" typed in RU layout ("лгиуктуеуы") -> should switch to EN
+	keys = strToKeyPresses("лгиуктуеуы", LangRU)
+	gotLang, gotSwitch = det.ShouldSwitch(keys, LangRU)
+	if !gotSwitch || gotLang != LangEN || wordToString(keys, gotLang) != "kubernetes" {
+		t.Errorf("expected 'лгиуктуеуы' -> 'kubernetes' (EN), got switch=%v lang=%v out=%q", gotSwitch, gotLang, wordToString(keys, gotLang))
+	}
+}
+
+func TestSplitLines(t *testing.T) {
+	got := splitLines("mstsc.exe, code.exe\r\n  notepad.exe \n\n", true)
+	want := []string{"mstsc.exe", "code.exe", "notepad.exe"}
+	if len(got) != len(want) {
+		t.Fatalf("splitLines len=%d, want %d (%v)", len(got), len(want), got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("splitLines[%d]=%q, want %q", i, got[i], want[i])
+		}
+	}
+}
+
+func TestUpdaterSemverAndCheck(t *testing.T) {
+	if !isNewerVersion("v1.2.1", "v1.2.0") {
+		t.Errorf("expected v1.2.1 > v1.2.0")
+	}
+	if !isNewerVersion("2.0.0", "v1.9.9") {
+		t.Errorf("expected 2.0.0 > v1.9.9")
+	}
+	if isNewerVersion("v1.2.0", "v1.2.0") {
+		t.Errorf("expected v1.2.0 == v1.2.0")
+	}
+	if isNewerVersion("v1.1.0", "v1.2.0") {
+		t.Errorf("expected v1.1.0 < v1.2.0")
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"tag_name":"v9.9.9","assets":[{"name":"GoSwitch.exe","browser_download_url":"http://example.com/GoSwitch.exe"}]}`)
+	}))
+	defer srv.Close()
+
+	ver, dl, hasUpd, err := checkForUpdate(srv.URL, "")
+	if err != nil {
+		t.Fatalf("checkForUpdate failed: %v", err)
+	}
+	if !hasUpd || ver != "v9.9.9" || dl != "http://example.com/GoSwitch.exe" {
+		t.Errorf("unexpected result: ver=%q dl=%q hasUpd=%v", ver, dl, hasUpd)
 	}
 }

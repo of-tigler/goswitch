@@ -20,12 +20,60 @@ const (
 	WM_RBUTTONDOWN           = 0x0204
 	WM_MBUTTONDOWN           = 0x0207
 	WM_INPUTLANGCHANGEREQUEST = 0x0050
-	WM_COMMAND               = 0x0111
-	WM_DESTROY               = 0x0002
-	WM_USER                  = 0x0400
-	WM_TRAYICON              = WM_USER + 1
-	WM_RBUTTONUP             = 0x0205
-	WM_LBUTTONDBLCLK         = 0x0203
+	WM_COMMAND                = 0x0111
+	WM_CLOSE                  = 0x0010
+	WM_DESTROY                = 0x0002
+	WM_SETFONT                = 0x0030
+	WM_GETTEXT                = 0x000D
+	WM_GETTEXTLENGTH          = 0x000E
+	WM_SETTEXT                = 0x000C
+	WM_CTLCOLORSTATIC         = 0x0138
+	WM_USER                   = 0x0400
+	WM_TRAYICON               = WM_USER + 1
+	WM_UPDATE_TRAY            = WM_USER + 2
+	WM_RBUTTONUP              = 0x0205
+	WM_LBUTTONDBLCLK          = 0x0203
+
+	EM_GETSEL     = 0x00B0
+	EM_SETSEL     = 0x00B1
+	EM_REPLACESEL = 0x00C2
+
+	SMTO_ABORTIFHUNG = 0x0002
+
+	MONITOR_DEFAULTTONEAREST = 2
+	SM_CXSCREEN              = 0
+	SM_CYSCREEN              = 1
+
+	WS_OVERLAPPED  = 0x00000000
+	WS_CAPTION     = 0x00C00000
+	WS_SYSMENU     = 0x00080000
+	WS_MINIMIZEBOX = 0x00020000
+	WS_VISIBLE     = 0x10000000
+	WS_CHILD       = 0x40000000
+	WS_TABSTOP     = 0x00010000
+	WS_BORDER      = 0x00800000
+	WS_VSCROLL     = 0x00200000
+
+	WS_EX_CLIENTEDGE = 0x00000200
+
+	BS_PUSHBUTTON    = 0x00000000
+	BS_DEFPUSHBUTTON = 0x00000001
+	BS_AUTOCHECKBOX  = 0x00000003
+
+	BM_GETCHECK   = 0x00F0
+	BM_SETCHECK   = 0x00F1
+	BST_UNCHECKED = 0
+	BST_CHECKED   = 1
+
+	ES_MULTILINE   = 0x0004
+	ES_AUTOVSCROLL = 0x0040
+	ES_WANTRETURN  = 0x1000
+
+	SW_SHOW    = 5
+	SW_RESTORE = 9
+
+	COLOR_BTNFACE    = 15
+	DEFAULT_GUI_FONT = 17
 
 	INPUT_KEYBOARD    = 1
 	KEYEVENTF_KEYUP   = 0x0002
@@ -77,6 +125,7 @@ var (
 	kernel32 = syscall.NewLazyDLL("kernel32.dll")
 	shell32  = syscall.NewLazyDLL("shell32.dll")
 	advapi32 = syscall.NewLazyDLL("advapi32.dll")
+	gdi32    = syscall.NewLazyDLL("gdi32.dll")
 
 	procSetWindowsHookExW     = user32.NewProc("SetWindowsHookExW")
 	procUnhookWindowsHookEx   = user32.NewProc("UnhookWindowsHookEx")
@@ -106,6 +155,23 @@ var (
 	procSetForegroundWindow   = user32.NewProc("SetForegroundWindow")
 	procMessageBoxW           = user32.NewProc("MessageBoxW")
 	procDestroyIcon           = user32.NewProc("DestroyIcon")
+	procGetClassNameW         = user32.NewProc("GetClassNameW")
+	procSendMessageW          = user32.NewProc("SendMessageW")
+	procSendMessageTimeoutW   = user32.NewProc("SendMessageTimeoutW")
+	procGetWindowRect         = user32.NewProc("GetWindowRect")
+	procMonitorFromWindow     = user32.NewProc("MonitorFromWindow")
+	procGetMonitorInfoW       = user32.NewProc("GetMonitorInfoW")
+	procGetShellWindow        = user32.NewProc("GetShellWindow")
+	procGetDesktopWindow      = user32.NewProc("GetDesktopWindow")
+	procIsIconic              = user32.NewProc("IsIconic")
+	procIsWindowVisible       = user32.NewProc("IsWindowVisible")
+	procGetSystemMetrics      = user32.NewProc("GetSystemMetrics")
+	procShowWindow            = user32.NewProc("ShowWindow")
+	procDestroyWindow         = user32.NewProc("DestroyWindow")
+	procIsDialogMessageW      = user32.NewProc("IsDialogMessageW")
+	procGetSysColorBrush      = user32.NewProc("GetSysColorBrush")
+
+	procGetStockObject = gdi32.NewProc("GetStockObject")
 
 	procGetModuleHandleW        = kernel32.NewProc("GetModuleHandleW")
 	procOpenProcess             = kernel32.NewProc("OpenProcess")
@@ -117,6 +183,17 @@ var (
 
 type POINT struct {
 	X, Y int32
+}
+
+type RECT struct {
+	Left, Top, Right, Bottom int32
+}
+
+type MONITORINFO struct {
+	CbSize    uint32
+	RcMonitor RECT
+	RcWork    RECT
+	DwFlags   uint32
 }
 
 type MSG struct {
@@ -338,4 +415,148 @@ func sendUnicodeString(s string) {
 		)
 	}
 	procSendInput.Call(uintptr(len(inputs)), uintptr(unsafe.Pointer(&inputs[0])), unsafe.Sizeof(inputs[0]))
+}
+
+func getFocusedControl(hwnd uintptr) uintptr {
+	if hwnd == 0 {
+		return 0
+	}
+	tid, _, _ := procGetWindowThreadProcId.Call(hwnd, 0)
+	var gti GUITHREADINFO
+	gti.CbSize = uint32(unsafe.Sizeof(gti))
+	if ok, _, _ := procGetGUIThreadInfo.Call(tid, uintptr(unsafe.Pointer(&gti))); ok != 0 && gti.HwndFocus != 0 {
+		return gti.HwndFocus
+	}
+	return hwnd
+}
+
+func getWindowClassName(hwnd uintptr) string {
+	if hwnd == 0 {
+		return ""
+	}
+	var buf [128]uint16
+	n, _, _ := procGetClassNameW.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+	if n == 0 {
+		return ""
+	}
+	return syscall.UTF16ToString(buf[:n])
+}
+
+func isSmartEditControl(hwnd uintptr) bool {
+	cls := strings.ToUpper(getWindowClassName(hwnd))
+	return cls == "EDIT" || strings.Contains(cls, "RICHEDIT")
+}
+
+// replaceTextDirect replaces eraseCount characters before the caret in standard Win32 EDIT/RICHEDIT controls
+// using EM_GETSEL, EM_SETSEL, and EM_REPLACESEL. Returns false if the control does not support it.
+func replaceTextDirect(focusHwnd uintptr, eraseCount int, text string) bool {
+	if focusHwnd == 0 || eraseCount < 0 {
+		return false
+	}
+	var startPos, endPos uint32
+	var res uintptr
+	ok, _, _ := procSendMessageTimeoutW.Call(
+		focusHwnd,
+		EM_GETSEL,
+		uintptr(unsafe.Pointer(&startPos)),
+		uintptr(unsafe.Pointer(&endPos)),
+		SMTO_ABORTIFHUNG,
+		100,
+		uintptr(unsafe.Pointer(&res)),
+	)
+	if ok == 0 || startPos != endPos || endPos < uint32(eraseCount) {
+		return false
+	}
+
+	selStart := endPos - uint32(eraseCount)
+	ok, _, _ = procSendMessageTimeoutW.Call(
+		focusHwnd,
+		EM_SETSEL,
+		uintptr(selStart),
+		uintptr(endPos),
+		SMTO_ABORTIFHUNG,
+		100,
+		uintptr(unsafe.Pointer(&res)),
+	)
+	if ok == 0 {
+		return false
+	}
+
+	ptr, err := syscall.UTF16PtrFromString(text)
+	if err != nil {
+		return false
+	}
+	ok, _, _ = procSendMessageTimeoutW.Call(
+		focusHwnd,
+		EM_REPLACESEL,
+		1,
+		uintptr(unsafe.Pointer(ptr)),
+		SMTO_ABORTIFHUNG,
+		100,
+		uintptr(unsafe.Pointer(&res)),
+	)
+	return ok != 0
+}
+
+func isFullscreenWindow(hwnd uintptr) bool {
+	if hwnd == 0 {
+		return false
+	}
+	shellHwnd, _, _ := procGetShellWindow.Call()
+	desktopHwnd, _, _ := procGetDesktopWindow.Call()
+	if hwnd == shellHwnd || hwnd == desktopHwnd {
+		return false
+	}
+	if vis, _, _ := procIsWindowVisible.Call(hwnd); vis == 0 {
+		return false
+	}
+	if iconic, _, _ := procIsIconic.Call(hwnd); iconic != 0 {
+		return false
+	}
+
+	cls := getWindowClassName(hwnd)
+	switch cls {
+	case "Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd":
+		return false
+	}
+
+	var rc RECT
+	if ok, _, _ := procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&rc))); ok == 0 {
+		return false
+	}
+
+	var monRc RECT
+	hMon, _, _ := procMonitorFromWindow.Call(hwnd, MONITOR_DEFAULTTONEAREST)
+	if hMon != 0 {
+		var mi MONITORINFO
+		mi.CbSize = uint32(unsafe.Sizeof(mi))
+		if ok, _, _ := procGetMonitorInfoW.Call(hMon, uintptr(unsafe.Pointer(&mi))); ok != 0 {
+			monRc = mi.RcMonitor
+		}
+	}
+	if monRc.Right == 0 && monRc.Bottom == 0 {
+		w, _, _ := procGetSystemMetrics.Call(SM_CXSCREEN)
+		h, _, _ := procGetSystemMetrics.Call(SM_CYSCREEN)
+		monRc = RECT{Left: 0, Top: 0, Right: int32(w), Bottom: int32(h)}
+	}
+
+	return rc.Left <= monRc.Left && rc.Top <= monRc.Top && rc.Right >= monRc.Right && rc.Bottom >= monRc.Bottom
+}
+
+func getWindowText(hwnd uintptr) string {
+	n, _, _ := procSendMessageW.Call(hwnd, WM_GETTEXTLENGTH, 0, 0)
+	if n == 0 {
+		return ""
+	}
+	buf := make([]uint16, n+1)
+	procSendMessageW.Call(hwnd, WM_GETTEXT, n+1, uintptr(unsafe.Pointer(&buf[0])))
+	return syscall.UTF16ToString(buf)
+}
+
+func setWindowText(hwnd uintptr, s string) {
+	ptr, err := syscall.UTF16PtrFromString(s)
+	if err != nil {
+		return
+	}
+	procSendMessageW.Call(hwnd, WM_SETTEXT, 0, uintptr(unsafe.Pointer(ptr)))
 }

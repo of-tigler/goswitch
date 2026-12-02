@@ -4,15 +4,20 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 )
 
 type Config struct {
-	Enabled          bool     `json:"enabled"`
-	ExcludedPrograms []string `json:"excluded_programs"`
-	IgnoredWords     []string `json:"ignored_words"`
+	Enabled           bool     `json:"enabled"`
+	PauseInFullscreen bool     `json:"pause_in_fullscreen"`
+	AutoUpdate        bool     `json:"auto_update"`
+	UpdateURL         string   `json:"update_url,omitempty"`
+	UpdateToken       string   `json:"update_token,omitempty"`
+	ExcludedPrograms  []string `json:"excluded_programs"`
+	IgnoredWords      []string `json:"ignored_words"`
 }
 
 func getConfigPath() string {
@@ -25,7 +30,10 @@ func getConfigPath() string {
 
 func loadConfig() Config {
 	cfg := Config{
-		Enabled: true,
+		Enabled:           true,
+		PauseInFullscreen: true,
+		AutoUpdate:        true,
+		UpdateURL:         DefaultUpdateURL,
 		ExcludedPrograms: []string{
 			"mstsc.exe",
 		},
@@ -40,6 +48,9 @@ func loadConfig() Config {
 		return cfg
 	}
 	_ = json.Unmarshal(data, &cfg)
+	if strings.TrimSpace(cfg.UpdateURL) == "" {
+		cfg.UpdateURL = DefaultUpdateURL
+	}
 	return cfg
 }
 
@@ -51,47 +62,90 @@ func saveConfig(cfg Config) {
 }
 
 type replaceTask struct {
-	hwnd        uintptr
-	eraseCount  int
-	targetLang  Lang
-	text        string
-	trailingVK  uint16 // e.g., VK_SPACE, VK_RETURN, VK_TAB, or 0
+	hwnd       uintptr
+	eraseCount int
+	targetLang Lang
+	text       string
+	trailingVK uint16 // e.g., VK_SPACE, VK_RETURN, VK_TAB, or 0
+	countStat  bool
 }
 
 type Switcher struct {
-	mu           sync.Mutex
-	detector     *Detector
-	cfg          Config
-	enabled      atomic.Bool
-	buffer       []KeyPress
-	lastHWND     uintptr
-	lastWord     []KeyPress
-	lastWordLang Lang
-	lastSwitched bool
-	ignoredWords map[string]bool
-	excludedSet  map[string]bool
-	tasks        chan replaceTask
+	mu                sync.Mutex
+	detector          *Detector
+	cfg               Config
+	enabled           atomic.Bool
+	pauseInFullscreen atomic.Bool
+	switchCount       atomic.Int64
+	onSwitch          func()
+	buffer            []KeyPress
+	lastHWND          uintptr
+	lastWord          []KeyPress
+	lastWordLang      Lang
+	lastSwitched      bool
+	ignoredWords      map[string]bool
+	excludedSet       map[string]bool
+	tasks             chan replaceTask
 }
 
 func NewSwitcher(det *Detector, cfg Config) *Switcher {
-	excl := make(map[string]bool, len(cfg.ExcludedPrograms))
-	for _, p := range cfg.ExcludedPrograms {
-		excl[p] = true
-	}
-	ign := make(map[string]bool, len(cfg.IgnoredWords))
-	for _, w := range cfg.IgnoredWords {
-		ign[w] = true
-	}
 	s := &Switcher{
-		detector:     det,
-		cfg:          cfg,
-		ignoredWords: ign,
-		excludedSet:  excl,
-		tasks:        make(chan replaceTask, 16),
+		detector: det,
+		tasks:    make(chan replaceTask, 16),
 	}
-	s.enabled.Store(cfg.Enabled)
+	s.applyConfigLocked(cfg)
 	go s.worker()
 	return s
+}
+
+func (s *Switcher) applyConfigLocked(cfg Config) {
+	excl := make(map[string]bool, len(cfg.ExcludedPrograms))
+	normalizedExcl := make([]string, 0, len(cfg.ExcludedPrograms))
+	for _, p := range cfg.ExcludedPrograms {
+		p = strings.ToLower(strings.TrimSpace(p))
+		if p != "" && !excl[p] {
+			excl[p] = true
+			normalizedExcl = append(normalizedExcl, p)
+		}
+	}
+	cfg.ExcludedPrograms = normalizedExcl
+
+	ign := make(map[string]bool, len(cfg.IgnoredWords))
+	normalizedIgn := make([]string, 0, len(cfg.IgnoredWords))
+	for _, w := range cfg.IgnoredWords {
+		w = strings.TrimSpace(w)
+		if w != "" && !ign[w] {
+			ign[w] = true
+			normalizedIgn = append(normalizedIgn, w)
+		}
+	}
+	cfg.IgnoredWords = normalizedIgn
+
+	s.cfg = cfg
+	s.excludedSet = excl
+	s.ignoredWords = ign
+	s.enabled.Store(cfg.Enabled)
+	s.pauseInFullscreen.Store(cfg.PauseInFullscreen)
+}
+
+func (s *Switcher) GetConfig() Config {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cp := s.cfg
+	cp.ExcludedPrograms = append([]string(nil), s.cfg.ExcludedPrograms...)
+	cp.IgnoredWords = append([]string(nil), s.cfg.IgnoredWords...)
+	return cp
+}
+
+func (s *Switcher) UpdateConfig(cfg Config) {
+	s.mu.Lock()
+	s.applyConfigLocked(cfg)
+	saveConfig(s.cfg)
+	s.mu.Unlock()
+}
+
+func (s *Switcher) SwitchCount() int64 {
+	return s.switchCount.Load()
 }
 
 func (s *Switcher) IsEnabled() bool {
@@ -99,21 +153,49 @@ func (s *Switcher) IsEnabled() bool {
 }
 
 func (s *Switcher) ToggleEnabled() bool {
+	s.mu.Lock()
 	next := !s.enabled.Load()
 	s.enabled.Store(next)
 	s.cfg.Enabled = next
 	saveConfig(s.cfg)
+	s.mu.Unlock()
 	return next
 }
 
 func (s *Switcher) worker() {
 	for t := range s.tasks {
-		sendVK(VK_BACK, t.eraseCount)
-		switchWindowLayout(t.hwnd, t.targetLang)
-		time.Sleep(15 * time.Millisecond)
-		sendUnicodeString(t.text)
-		if t.trailingVK != 0 {
-			sendVK(t.trailingVK, 1)
+		replaced := false
+		focusHwnd := getFocusedControl(t.hwnd)
+		if isSmartEditControl(focusHwnd) {
+			if t.trailingVK == VK_SPACE {
+				if replaceTextDirect(focusHwnd, t.eraseCount, t.text+" ") {
+					switchWindowLayout(t.hwnd, t.targetLang)
+					replaced = true
+				}
+			} else if replaceTextDirect(focusHwnd, t.eraseCount, t.text) {
+				switchWindowLayout(t.hwnd, t.targetLang)
+				if t.trailingVK != 0 {
+					sendVK(t.trailingVK, 1)
+				}
+				replaced = true
+			}
+		}
+
+		if !replaced {
+			sendVK(VK_BACK, t.eraseCount)
+			switchWindowLayout(t.hwnd, t.targetLang)
+			time.Sleep(15 * time.Millisecond)
+			sendUnicodeString(t.text)
+			if t.trailingVK != 0 {
+				sendVK(t.trailingVK, 1)
+			}
+		}
+
+		if t.countStat {
+			s.switchCount.Add(1)
+			if s.onSwitch != nil {
+				s.onSwitch()
+			}
 		}
 	}
 }
@@ -163,6 +245,11 @@ func (s *Switcher) HandleKey(vk uint32) bool {
 		return false
 	}
 
+	if s.pauseInFullscreen.Load() && isFullscreenWindow(hwnd) {
+		s.ClearBuffer()
+		return false
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -192,6 +279,7 @@ func (s *Switcher) HandleKey(vk uint32) bool {
 				targetLang: altLang,
 				text:       newText,
 				trailingVK: 0,
+				countStat:  true,
 			}
 			return true
 		} else if len(s.lastWord) > 0 {
@@ -251,6 +339,7 @@ func (s *Switcher) HandleKey(vk uint32) bool {
 						targetLang: targetLang,
 						text:       newText,
 						trailingVK: uint16(vk),
+						countStat:  true,
 					}
 					return true
 				}
