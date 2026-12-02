@@ -12,6 +12,7 @@ import (
 
 type Config struct {
 	Enabled           bool     `json:"enabled"`
+	LiveSwitch        bool     `json:"live_switch"`
 	PauseInFullscreen bool     `json:"pause_in_fullscreen"`
 	AutoUpdate        bool     `json:"auto_update"`
 	UpdateURL         string   `json:"update_url,omitempty"`
@@ -31,6 +32,7 @@ func getConfigPath() string {
 func loadConfig() Config {
 	cfg := Config{
 		Enabled:           true,
+		LiveSwitch:        true,
 		PauseInFullscreen: true,
 		AutoUpdate:        true,
 		UpdateURL:         DefaultUpdateURL,
@@ -75,6 +77,7 @@ type Switcher struct {
 	detector          *Detector
 	cfg               Config
 	enabled           atomic.Bool
+	liveSwitch        atomic.Bool
 	pauseInFullscreen atomic.Bool
 	switchCount       atomic.Int64
 	onSwitch          func()
@@ -125,6 +128,7 @@ func (s *Switcher) applyConfigLocked(cfg Config) {
 	s.excludedSet = excl
 	s.ignoredWords = ign
 	s.enabled.Store(cfg.Enabled)
+	s.liveSwitch.Store(cfg.LiveSwitch)
 	s.pauseInFullscreen.Store(cfg.PauseInFullscreen)
 }
 
@@ -364,6 +368,29 @@ func (s *Switcher) HandleKey(vk uint32) bool {
 
 	if len(s.buffer) < 64 {
 		s.buffer = append(s.buffer, kp)
+	}
+
+	if s.liveSwitch.Load() && len(s.buffer) >= 3 {
+		curWord := wordToString(s.buffer, curLang)
+		if !s.ignoredWords[curWord] {
+			if targetLang, ok := s.detector.ShouldSwitchLive(s.buffer, curLang); ok {
+				newText := wordToString(s.buffer, targetLang)
+				eraseCount := len(s.buffer) - 1 // current key is swallowed
+				s.lastWord = append([]KeyPress(nil), s.buffer...)
+				s.lastWordLang = targetLang
+				s.lastSwitched = true
+				s.buffer = s.buffer[:0]
+				s.tasks <- replaceTask{
+					hwnd:       hwnd,
+					eraseCount: eraseCount,
+					targetLang: targetLang,
+					text:       newText,
+					trailingVK: 0,
+					countStat:  true,
+				}
+				return true
+			}
+		}
 	}
 	return false
 }

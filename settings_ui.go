@@ -10,20 +10,22 @@ import (
 
 const (
 	idChkEnabled    = 2001
-	idChkAutostart  = 2002
-	idChkFullscreen = 2003
-	idChkAutoUpdate = 2004
-	idEditExcluded  = 2005
-	idEditIgnored   = 2006
-	idBtnSave       = 2007
-	idBtnCancel     = 2008
-	idBtnUserDict   = 2009
+	idChkLiveSwitch = 2002
+	idChkAutostart  = 2003
+	idChkFullscreen = 2004
+	idChkAutoUpdate = 2005
+	idEditExcluded  = 2006
+	idEditIgnored   = 2007
+	idBtnSave       = 2008
+	idBtnCancel     = 2009
+	idBtnUserDict   = 2010
 )
 
 var (
 	settingsOnce        sync.Once
 	settingsHWND        uintptr
 	ctrlChkEnabled      uintptr
+	ctrlChkLiveSwitch   uintptr
 	ctrlChkAutostart    uintptr
 	ctrlChkFullscreen   uintptr
 	ctrlChkAutoUpdate   uintptr
@@ -59,6 +61,7 @@ func settingsWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		switch id {
 		case idBtnSave:
 			enabled := isChecked(ctrlChkEnabled)
+			liveSwitch := isChecked(ctrlChkLiveSwitch)
 			autostart := isChecked(ctrlChkAutostart)
 			fullscreen := isChecked(ctrlChkFullscreen)
 			autoUpdate := isChecked(ctrlChkAutoUpdate)
@@ -68,6 +71,7 @@ func settingsWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			prev := globalSwitcher.GetConfig()
 			cfg := Config{
 				Enabled:           enabled,
+				LiveSwitch:        liveSwitch,
 				PauseInFullscreen: fullscreen,
 				AutoUpdate:        autoUpdate,
 				UpdateURL:         prev.UpdateURL,
@@ -153,7 +157,7 @@ func openSettingsWindow() {
 		procRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc)))
 	})
 
-	const winW, winH = 440, 500
+	const winW, winH = 440, 526
 	scrW, _, _ := procGetSystemMetrics.Call(SM_CXSCREEN)
 	scrH, _, _ := procGetSystemMetrics.Call(SM_CYSCREEN)
 	posX := (int32(scrW) - winW) / 2
@@ -182,34 +186,38 @@ func openSettingsWindow() {
 		BS_AUTOCHECKBOX|WS_TABSTOP, 0, 16, 14, 390, 22, idChkEnabled)
 	setChecked(ctrlChkEnabled, cfg.Enabled)
 
+	ctrlChkLiveSwitch = createChildControl(hInst, settingsHWND, font, "BUTTON", "Переключать при наборе (как Punto Switcher)",
+		BS_AUTOCHECKBOX|WS_TABSTOP, 0, 16, 40, 390, 22, idChkLiveSwitch)
+	setChecked(ctrlChkLiveSwitch, cfg.LiveSwitch)
+
 	ctrlChkAutostart = createChildControl(hInst, settingsHWND, font, "BUTTON", "Запускать вместе с Windows (автозапуск)",
-		BS_AUTOCHECKBOX|WS_TABSTOP, 0, 16, 40, 390, 22, idChkAutostart)
+		BS_AUTOCHECKBOX|WS_TABSTOP, 0, 16, 66, 390, 22, idChkAutostart)
 	setChecked(ctrlChkAutostart, isAutostartEnabled())
 
 	ctrlChkFullscreen = createChildControl(hInst, settingsHWND, font, "BUTTON", "Пауза в полноэкранных приложениях и играх (Game Mode)",
-		BS_AUTOCHECKBOX|WS_TABSTOP, 0, 16, 66, 390, 22, idChkFullscreen)
+		BS_AUTOCHECKBOX|WS_TABSTOP, 0, 16, 92, 390, 22, idChkFullscreen)
 	setChecked(ctrlChkFullscreen, cfg.PauseInFullscreen)
 
 	ctrlChkAutoUpdate = createChildControl(hInst, settingsHWND, font, "BUTTON", "Автоматически проверять и устанавливать обновления",
-		BS_AUTOCHECKBOX|WS_TABSTOP, 0, 16, 92, 390, 22, idChkAutoUpdate)
+		BS_AUTOCHECKBOX|WS_TABSTOP, 0, 16, 118, 390, 22, idChkAutoUpdate)
 	setChecked(ctrlChkAutoUpdate, cfg.AutoUpdate)
 
 	createChildControl(hInst, settingsHWND, font, "STATIC", "Исключённые процессы (по одному в строке, например mstsc.exe):",
-		0, 0, 16, 124, 390, 18, 0)
+		0, 0, 16, 150, 390, 18, 0)
 	ctrlEditExcluded = createChildControl(hInst, settingsHWND, font, "EDIT", strings.Join(cfg.ExcludedPrograms, "\r\n"),
-		ES_MULTILINE|ES_AUTOVSCROLL|ES_WANTRETURN|WS_VSCROLL|WS_TABSTOP, WS_EX_CLIENTEDGE, 16, 144, 392, 110, idEditExcluded)
+		ES_MULTILINE|ES_AUTOVSCROLL|ES_WANTRETURN|WS_VSCROLL|WS_TABSTOP, WS_EX_CLIENTEDGE, 16, 170, 392, 110, idEditExcluded)
 
 	createChildControl(hInst, settingsHWND, font, "STATIC", "Игнорируемые слова (по одному в строке):",
-		0, 0, 16, 264, 390, 18, 0)
+		0, 0, 16, 290, 390, 18, 0)
 	ctrlEditIgnored = createChildControl(hInst, settingsHWND, font, "EDIT", strings.Join(cfg.IgnoredWords, "\r\n"),
-		ES_MULTILINE|ES_AUTOVSCROLL|ES_WANTRETURN|WS_VSCROLL|WS_TABSTOP, WS_EX_CLIENTEDGE, 16, 284, 392, 125, idEditIgnored)
+		ES_MULTILINE|ES_AUTOVSCROLL|ES_WANTRETURN|WS_VSCROLL|WS_TABSTOP, WS_EX_CLIENTEDGE, 16, 310, 392, 125, idEditIgnored)
 
 	createChildControl(hInst, settingsHWND, font, "BUTTON", "Словарь...",
-		BS_PUSHBUTTON|WS_TABSTOP, 0, 16, 422, 96, 28, idBtnUserDict)
+		BS_PUSHBUTTON|WS_TABSTOP, 0, 16, 448, 96, 28, idBtnUserDict)
 	createChildControl(hInst, settingsHWND, font, "BUTTON", "Сохранить",
-		BS_DEFPUSHBUTTON|WS_TABSTOP, 0, 228, 422, 86, 28, idBtnSave)
+		BS_DEFPUSHBUTTON|WS_TABSTOP, 0, 228, 448, 86, 28, idBtnSave)
 	createChildControl(hInst, settingsHWND, font, "BUTTON", "Отмена",
-		BS_PUSHBUTTON|WS_TABSTOP, 0, 322, 422, 86, 28, idBtnCancel)
+		BS_PUSHBUTTON|WS_TABSTOP, 0, 322, 448, 86, 28, idBtnCancel)
 
 	procShowWindow.Call(settingsHWND, SW_SHOW)
 	procSetForegroundWindow.Call(settingsHWND)

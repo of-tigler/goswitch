@@ -177,3 +177,36 @@ func TestUpdaterSemverAndCheck(t *testing.T) {
 		t.Errorf("unexpected result: ver=%q dl=%q hasUpd=%v", ver, dl, hasUpd)
 	}
 }
+
+func TestShouldSwitchLive(t *testing.T) {
+	det, err := NewDetector()
+	if err != nil {
+		t.Fatalf("NewDetector failed: %v", err)
+	}
+
+	tests := []struct {
+		input      string
+		curLang    Lang
+		wantSwitch bool
+		wantLang   Lang
+	}{
+		{"ghbd", LangEN, true, LangRU},     // прив (prefix of привет)
+		{"drk.", LangEN, true, LangRU},     // вклю (OEM dot)
+		{"рудд", LangRU, true, LangEN},     // hell (prefix of hello)
+		{"kub", LangEN, false, LangEN},     // valid EN prefix (kubernetes)
+		{"don'", LangEN, false, LangEN},    // contraction in progress
+		{"http", LangEN, false, LangEN},    // tech prefix
+		{"SQL", LangEN, false, LangEN},     // all-caps abbreviation
+		{"hello", LangEN, false, LangEN},   // valid EN word
+		{"привет", LangRU, false, LangRU},  // valid RU word
+	}
+
+	for _, tc := range tests {
+		keys := strToKeyPresses(tc.input, tc.curLang)
+		gotLang, gotSwitch := det.ShouldSwitchLive(keys, tc.curLang)
+		if gotSwitch != tc.wantSwitch || gotLang != tc.wantLang {
+			t.Errorf("live(%q, %v): got switch=%v lang=%v, want switch=%v lang=%v",
+				tc.input, tc.curLang, gotSwitch, gotLang, tc.wantSwitch, tc.wantLang)
+		}
+	}
+}

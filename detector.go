@@ -321,6 +321,66 @@ func (d *Detector) ShouldSwitch(keys []KeyPress, curLang Lang) (Lang, bool) {
 	return curLang, false
 }
 
+// ShouldSwitchLive performs high-confidence mid-word layout detection while typing
+// (without waiting for Space/Enter/Tab), avoiding false positives on valid prefixes.
+func (d *Detector) ShouldSwitchLive(keys []KeyPress, curLang Lang) (Lang, bool) {
+	if len(keys) < 3 {
+		return curLang, false
+	}
+
+	curStr := wordToString(keys, curLang)
+	if isAllUpper(curStr) && !hasNonLetterOEM(keys, curLang) {
+		return curLang, false
+	}
+
+	altLang := LangRU
+	if curLang == LangRU {
+		altLang = LangEN
+	}
+	curLower := strings.ToLower(curStr)
+	altLower := strings.ToLower(wordToString(keys, altLang))
+
+	if curLang == LangEN {
+		if d.userEN[curLower] || hasWord(d.enHashes, curLower) {
+			return curLang, false
+		}
+		// Skip common lowercase tech prefixes without vowels (http, html, ctrl, etc.)
+		switch curLower {
+		case "http", "https", "html", "scss", "ctrl":
+			return curLang, false
+		}
+		// Skip if ending with apostrophe (could be don't, it's, i'm, etc.)
+		if strings.HasSuffix(curLower, "'") || isLikelyEnglishContraction(curLower) {
+			return curLang, false
+		}
+		if hasNonLetterOEM(keys, LangEN) && hasRuVowel(altLower) {
+			return LangRU, true
+		}
+		if hasImpossibleEN(curLower) && hasRuVowel(altLower) {
+			return LangRU, true
+		}
+		if len([]rune(curLower)) >= 4 && !hasEnVowel(curLower) && hasRuVowel(altLower) {
+			return LangRU, true
+		}
+	} else if curLang == LangRU {
+		if d.userRU[curLower] || hasWord(d.ruHashes, curLower) {
+			return curLang, false
+		}
+		runes := []rune(curLower)
+		if (runes[0] == 'ъ' || runes[0] == 'ь' || runes[0] == 'ы') && hasEnVowel(altLower) {
+			return LangEN, true
+		}
+		if hasImpossibleRU(curLower) && hasEnVowel(altLower) {
+			return LangEN, true
+		}
+		if !hasRuVowel(curLower) && hasEnVowel(altLower) {
+			return LangEN, true
+		}
+	}
+
+	return curLang, false
+}
+
 func isAllUpper(s string) bool {
 	hasUpper := false
 	for _, r := range s {
