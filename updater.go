@@ -39,6 +39,11 @@ func cleanupOldBinary() {
 	}
 	_ = os.Remove(exe + ".old")
 	_ = os.Remove(exe + ".new")
+	if matches, err := filepath.Glob(exe + ".*.old"); err == nil {
+		for _, m := range matches {
+			_ = os.Remove(m)
+		}
+	}
 }
 
 func parseSemver(v string) (int, int, int) {
@@ -260,7 +265,7 @@ func downloadAndApplyUpdate(downloadURL, token string) error {
 		return fmt.Errorf("скачанный файл не является исполняемым PE-файлом")
 	}
 
-	oldPath := exe + ".old"
+	oldPath := fmt.Sprintf("%s.%d.old", exe, os.Getpid())
 	_ = os.Remove(oldPath)
 	if err := os.Rename(exe, oldPath); err != nil {
 		_ = os.Remove(newPath)
