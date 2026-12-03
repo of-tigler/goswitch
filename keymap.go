@@ -63,6 +63,24 @@ var keyTable = map[uint32]keyMapping{
 	0xDB: {'[', '{', 'х', 'Х', false, true},  // VK_OEM_4
 	0xDD: {']', '}', 'ъ', 'Ъ', false, true},  // VK_OEM_6
 	0xDE: {'\'', '"', 'э', 'Э', false, true}, // VK_OEM_7
+
+	// Number row (0-9) and shifted symbols that differ between EN and RU
+	0x30: {'0', ')', '0', ')', false, false}, // 0
+	0x31: {'1', '!', '1', '!', false, false}, // 1
+	0x32: {'2', '@', '2', '"', false, false}, // 2
+	0x33: {'3', '#', '3', '№', false, false}, // 3
+	0x34: {'4', '$', '4', ';', false, false}, // 4
+	0x35: {'5', '%', '5', '%', false, false}, // 5
+	0x36: {'6', '^', '6', ':', false, false}, // 6
+	0x37: {'7', '&', '7', '?', false, false}, // 7
+	0x38: {'8', '*', '8', '*', false, false}, // 8
+	0x39: {'9', '(', '9', '(', false, false}, // 9
+
+	// Other punctuation keys
+	0xBB: {'=', '+', '=', '+', false, false},  // VK_OEM_PLUS
+	0xBD: {'-', '_', '-', '_', false, false},  // VK_OEM_MINUS
+	0xBF: {'/', '?', '.', ',', false, false},  // VK_OEM_2
+	0xDC: {'\\', '|', '\\', '/', false, false}, // VK_OEM_5
 }
 
 func mapKey(vk uint32, shift, caps bool) (KeyPress, bool) {

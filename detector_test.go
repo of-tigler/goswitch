@@ -210,3 +210,31 @@ func TestShouldSwitchLive(t *testing.T) {
 		}
 	}
 }
+
+func TestSymbolMapping(t *testing.T) {
+	cases := []struct {
+		vk     uint32
+		shift  bool
+		wantEN rune
+		wantRU rune
+	}{
+		{0x32, true, '@', '"'},  // Shift+2
+		{0x33, true, '#', '№'},  // Shift+3
+		{0x34, true, '$', ';'},  // Shift+4
+		{0x36, true, '^', ':'},  // Shift+6
+		{0x37, true, '&', '?'},  // Shift+7
+		{0xBF, false, '/', '.'}, // OEM_2
+		{0xBF, true, '?', ','},  // Shift+OEM_2
+		{0xDC, true, '|', '/'},  // Shift+OEM_5
+	}
+	for _, tc := range cases {
+		kp, ok := mapKey(tc.vk, tc.shift, false)
+		if !ok {
+			t.Fatalf("mapKey(0x%X, shift=%v) returned ok=false", tc.vk, tc.shift)
+		}
+		if kp.EN != tc.wantEN || kp.RU != tc.wantRU {
+			t.Errorf("mapKey(0x%X, shift=%v): got EN=%q RU=%q, want EN=%q RU=%q",
+				tc.vk, tc.shift, kp.EN, kp.RU, tc.wantEN, tc.wantRU)
+		}
+	}
+}
