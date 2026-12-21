@@ -48,11 +48,17 @@ const (
 	WS_CAPTION     = 0x00C00000
 	WS_SYSMENU     = 0x00080000
 	WS_MINIMIZEBOX = 0x00020000
+	WS_MAXIMIZE    = 0x01000000
 	WS_VISIBLE     = 0x10000000
 	WS_CHILD       = 0x40000000
 	WS_TABSTOP     = 0x00010000
 	WS_BORDER      = 0x00800000
 	WS_VSCROLL     = 0x00200000
+
+	GWL_STYLE = ^uintptr(15) // -16
+
+	QUNS_RUNNING_D3D_FULL_SCREEN = 3
+	QUNS_PRESENTATION_MODE       = 4
 
 	WS_EX_CLIENTEDGE = 0x00000200
 
@@ -170,15 +176,17 @@ var (
 	procDestroyWindow         = user32.NewProc("DestroyWindow")
 	procIsDialogMessageW      = user32.NewProc("IsDialogMessageW")
 	procGetSysColorBrush      = user32.NewProc("GetSysColorBrush")
+	procGetWindowLongW        = user32.NewProc("GetWindowLongW")
 
 	procGetStockObject = gdi32.NewProc("GetStockObject")
 
-	procGetModuleHandleW        = kernel32.NewProc("GetModuleHandleW")
-	procOpenProcess             = kernel32.NewProc("OpenProcess")
-	procCloseHandle             = kernel32.NewProc("CloseHandle")
+	procGetModuleHandleW           = kernel32.NewProc("GetModuleHandleW")
+	procOpenProcess                = kernel32.NewProc("OpenProcess")
+	procCloseHandle                = kernel32.NewProc("CloseHandle")
 	procQueryFullProcessImageNameW = kernel32.NewProc("QueryFullProcessImageNameW")
 
-	procShellNotifyIconW = shell32.NewProc("Shell_NotifyIconW")
+	procShellNotifyIconW             = shell32.NewProc("Shell_NotifyIconW")
+	procSHQueryUserNotificationState = shell32.NewProc("SHQueryUserNotificationState")
 )
 
 type POINT struct {
@@ -326,14 +334,26 @@ func getHKLForLang(target Lang) uintptr {
 			return hkls[i]
 		}
 	}
+	// Fallback: match primary language ID (e.g. EN-GB 0x0809, EN-CA 0x1009)
+	targetPrim := uint16(target) & 0x03FF
+	for i := 0; i < int(n); i++ {
+		if (uint16(hkls[i]&0xFFFF) & 0x03FF) == targetPrim {
+			return hkls[i]
+		}
+	}
 	return 0
 }
 
 func switchWindowLayout(hwnd uintptr, target Lang) {
 	hkl := getHKLForLang(target)
-	if hkl != 0 && hwnd != 0 {
-		procPostMessageW.Call(hwnd, WM_INPUTLANGCHANGEREQUEST, 0, hkl)
+	if hkl == 0 || hwnd == 0 {
+		return
 	}
+	focusHwnd := getFocusedControl(hwnd)
+	if focusHwnd != 0 && focusHwnd != hwnd {
+		procPostMessageW.Call(focusHwnd, WM_INPUTLANGCHANGEREQUEST, 0, hkl)
+	}
+	procPostMessageW.Call(hwnd, WM_INPUTLANGCHANGEREQUEST, 0, hkl)
 }
 
 func getForegroundProcessName(hwnd uintptr) string {
@@ -517,6 +537,20 @@ func isFullscreenWindow(hwnd uintptr) bool {
 	cls := getWindowClassName(hwnd)
 	switch cls {
 	case "Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd":
+		return false
+	}
+
+	// Authoritative Windows check for D3D fullscreen games / presentation mode
+	var state uint32
+	if hr, _, _ := procSHQueryUserNotificationState.Call(uintptr(unsafe.Pointer(&state))); hr == 0 {
+		if state == QUNS_RUNNING_D3D_FULL_SCREEN || state == QUNS_PRESENTATION_MODE {
+			return true
+		}
+	}
+
+	// Normal maximized windows with a title bar (even with auto-hide taskbar) are NOT fullscreen games
+	style, _, _ := procGetWindowLongW.Call(hwnd, GWL_STYLE)
+	if (style&WS_CAPTION) == WS_CAPTION && (style&WS_MAXIMIZE) == WS_MAXIMIZE {
 		return false
 	}
 

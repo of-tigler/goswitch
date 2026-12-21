@@ -9,7 +9,6 @@ import (
 )
 
 func strToKeyPresses(s string, lang Lang) []KeyPress {
-	// Build reverse lookup from rune to KeyPress
 	var res []KeyPress
 	for _, r := range s {
 		found := false
@@ -62,23 +61,67 @@ func TestDetector(t *testing.T) {
 		wantLang   Lang
 		wantOut    string
 	}{
+		// Basic EN -> RU
 		{"ghbdtn", LangEN, true, LangRU, "привет"},
 		{"gjghj,eq", LangEN, true, LangRU, "попробуй"},
 		{"cfv", LangEN, true, LangRU, "сам"},
 		{"drk.xbnm", LangEN, true, LangRU, "включить"},
 		{"dfhbfyn", LangEN, true, LangRU, "вариант"},
+		{"lf", LangEN, true, LangRU, "да"},
+		{"yt", LangEN, true, LangRU, "не"},
+
+		// Previously missed inflected/long RU words containing y/e/u/i/o/a
+		{"rfnfkju", LangEN, true, LangRU, "каталог"},
+		{"ghjuhfvvf", LangEN, true, LangRU, "программа"},
+		{"ghjuhfvvbcn", LangEN, true, LangRU, "программист"},
+		{"ytghfdbkmyj", LangEN, true, LangRU, "неправильно"},
+		{"ghj,ktvf", LangEN, true, LangRU, "проблема"},
+		{"(ghbdtn)", LangEN, true, LangRU, "(привет)"},
+		{"ghbdtn!", LangEN, true, LangRU, "привет!"},
+
+		// Basic RU -> EN
+		{"руддщ", LangRU, true, LangEN, "hello"},
+		{"пше", LangRU, true, LangEN, "git"},
+		{"вщслук", LangRU, true, LangEN, "docker"},
+		{"сщьзгеук", LangRU, true, LangEN, "computer"},
+		{"кузщышещкн", LangRU, true, LangEN, "repository"},
+
+		// Must NOT false-switch (EN words, punctuation, code, numbers, URLs)
 		{"hello", LangEN, false, LangEN, "hello"},
+		{"hello.", LangEN, false, LangEN, "hello."},
+		{"test,", LangEN, false, LangEN, "test,"},
+		{"file.go", LangEN, false, LangEN, "file.go"},
+		{"index.html", LangEN, false, LangEN, "index.html"},
+		{"obj.id", LangEN, false, LangEN, "obj.id"},
+		{"v1.3", LangEN, false, LangEN, "v1.3"},
+		{"127.0.0.1", LangEN, false, LangEN, "127.0.0.1"},
+		{"my_var", LangEN, false, LangEN, "my_var"},
+		{"myFunc", LangEN, false, LangEN, "myFunc"},
+		{"GoSwitch", LangEN, false, LangEN, "GoSwitch"},
+		{"user@mail.com", LangEN, false, LangEN, "user@mail.com"},
 		{"git", LangEN, false, LangEN, "git"},
 		{"API", LangEN, false, LangEN, "API"},
 		{"don't", LangEN, false, LangEN, "don't"},
-		{"руддщ", LangRU, true, LangEN, "hello"},
-		{"пше", LangRU, true, LangEN, "git"},
-		{"привет", LangRU, false, LangRU, "привет"},
-		{"попробуй", LangRU, false, LangRU, "попробуй"},
-		{"lf", LangEN, true, LangRU, "да"},
-		{"yt", LangEN, true, LangRU, "не"},
 		{"ok", LangEN, false, LangEN, "ok"},
 		{"cd", LangEN, false, LangEN, "cd"},
+
+		// Must NOT false-switch (RU words that previously triggered broken heuristics)
+		{"привет", LangRU, false, LangRU, "привет"},
+		{"привет,", LangRU, false, LangRU, "привет,"},
+		{"попробуй", LangRU, false, LangRU, "попробуй"},
+		{"план", LangRU, false, LangRU, "план"},
+		{"плохо", LangRU, false, LangRU, "плохо"},
+		{"плюс", LangRU, false, LangRU, "плюс"},
+		{"плуг", LangRU, false, LangRU, "плуг"},
+		{"сказка", LangRU, false, LangRU, "сказка"},
+		{"резко", LangRU, false, LangRU, "резко"},
+		{"кладовщик", LangRU, false, LangRU, "кладовщик"},
+		{"тщательно", LangRU, false, LangRU, "тщательно"},
+		{"подшипник", LangRU, false, LangRU, "подшипник"},
+		{"отзыв", LangRU, false, LangRU, "отзыв"},
+		{"взгляд", LangRU, false, LangRU, "взгляд"},
+		{"мгновенно", LangRU, false, LangRU, "мгновенно"},
+		{"сгладить", LangRU, false, LangRU, "сгладить"},
 	}
 
 	for _, tc := range tests {
@@ -136,6 +179,120 @@ lf
 	}
 }
 
+func TestShouldSwitchLive(t *testing.T) {
+	det, err := NewDetector()
+	if err != nil {
+		t.Fatalf("NewDetector failed: %v", err)
+	}
+
+	tests := []struct {
+		input      string
+		curLang    Lang
+		wantSwitch bool
+		wantLang   Lang
+	}{
+		// Should live-switch (high confidence)
+		{"ghbd", LangEN, true, LangRU}, // прив (prefix of привет)
+		{"drk.", LangEN, true, LangRU}, // вклю (OEM dot)
+		{"рудд", LangRU, true, LangEN}, // hell (prefix of hello)
+
+		// Must NOT false live-switch
+		{"kub", LangEN, false, LangEN},   // valid EN prefix
+		{"don'", LangEN, false, LangEN},  // contraction in progress
+		{"foo.", LangEN, false, LangEN},  // trailing dot after EN word
+		{"test,", LangEN, false, LangEN}, // trailing comma after EN word
+		{"file.", LangEN, false, LangEN}, // filename in progress
+		{"v1.3", LangEN, false, LangEN},  // version number
+		{"http", LangEN, false, LangEN},  // tech prefix
+		{"SQL", LangEN, false, LangEN},   // all-caps abbreviation
+		{"hello", LangEN, false, LangEN}, // valid EN word
+		{"привет", LangRU, false, LangRU},
+		{"взгл", LangRU, false, LangRU}, // prefix of взгляд
+		{"мгно", LangRU, false, LangRU}, // prefix of мгновенно
+		{"сгла", LangRU, false, LangRU}, // prefix of сгладить
+		{"плуг", LangRU, false, LangRU}, // valid RU word with пл
+		{"подш", LangRU, false, LangRU}, // prefix of подшипник
+		{"резк", LangRU, false, LangRU}, // prefix of резко
+	}
+
+	for _, tc := range tests {
+		keys := strToKeyPresses(tc.input, tc.curLang)
+		gotLang, gotSwitch := det.ShouldSwitchLive(keys, tc.curLang)
+		if gotSwitch != tc.wantSwitch || gotLang != tc.wantLang {
+			t.Errorf("live(%q, %v): got switch=%v lang=%v, want switch=%v lang=%v",
+				tc.input, tc.curLang, gotSwitch, gotLang, tc.wantSwitch, tc.wantLang)
+		}
+	}
+}
+
+func TestAutoCorrect(t *testing.T) {
+	det, err := NewDetector()
+	if err != nil {
+		t.Fatalf("NewDetector failed: %v", err)
+	}
+	ac := NewAutoCorrector(det)
+	if err := ac.LoadUserRulesFromReader(strings.NewReader("спс -> спасибо\n")); err != nil {
+		t.Fatalf("LoadUserRulesFromReader failed: %v", err)
+	}
+
+	tests := []struct {
+		input   string
+		curLang Lang
+		wantOK  bool
+		wantOut string
+	}{
+		// Double-capital fixes
+		{"ПРивет", LangRU, true, "Привет"},
+		{"СПасибо", LangRU, true, "Спасибо"},
+		{"ЧТо", LangRU, true, "Что"},
+		{"HEllo", LangEN, true, "Hello"},
+		{"THis", LangEN, true, "This"},
+
+		// CapsLock inversion fixes
+		{"пРИВЕТ", LangRU, true, "Привет"},
+		{"hELLO", LangEN, true, "Hello"},
+
+		// Built-in & transposition typo fixes
+		{"привте", LangRU, true, "привет"},
+		{"Привте", LangRU, true, "Привет"},
+		{"просот", LangRU, true, "просто"},
+		{"програмам", LangRU, true, "программа"},
+		{"teh", LangEN, true, "the"},
+		{"Teh", LangEN, true, "The"},
+		{"becuase", LangEN, true, "because"},
+		{"helol", LangEN, true, "hello"},
+
+		// User custom rule
+		{"спс", LangRU, true, "спасибо"},
+		{"Спс", LangRU, true, "Спасибо"},
+
+		// Must NOT touch valid words / acronyms / brands / code
+		{"привет", LangRU, false, ""},
+		{"Привет", LangRU, false, ""},
+		{"hello", LangEN, false, ""},
+		{"Hello", LangEN, false, ""},
+		{"API", LangEN, false, ""},
+		{"IDs", LangEN, false, ""},
+		{"MHz", LangEN, false, ""},
+		{"GHz", LangEN, false, ""},
+		{"iOS", LangEN, false, ""},
+		{"iPhone", LangEN, false, ""},
+		{"GoSwitch", LangEN, false, ""},
+		{"my_var", LangEN, false, ""},
+		{"form", LangEN, false, ""},
+		{"from", LangEN, false, ""},
+	}
+
+	for _, tc := range tests {
+		keys := strToKeyPresses(tc.input, tc.curLang)
+		gotOut, gotOK := ac.Correct(keys, tc.curLang)
+		if gotOK != tc.wantOK || (tc.wantOK && gotOut != tc.wantOut) {
+			t.Errorf("Correct(%q, %v): got (%q, %v), want (%q, %v)",
+				tc.input, tc.curLang, gotOut, gotOK, tc.wantOut, tc.wantOK)
+		}
+	}
+}
+
 func TestSplitLines(t *testing.T) {
 	got := splitLines("mstsc.exe, code.exe\r\n  notepad.exe \n\n", true)
 	want := []string{"mstsc.exe", "code.exe", "notepad.exe"}
@@ -149,65 +306,74 @@ func TestSplitLines(t *testing.T) {
 	}
 }
 
-func TestUpdaterSemverAndCheck(t *testing.T) {
-	if !isNewerVersion("v1.2.1", "v1.2.0") {
-		t.Errorf("expected v1.2.1 > v1.2.0")
+func TestUpdaterSemverAndBetaChannel(t *testing.T) {
+	cases := []struct {
+		remote, current string
+		wantNewer       bool
+	}{
+		{"v1.2.1", "v1.2.0", true},
+		{"2.0.0", "v1.9.9", true},
+		{"v1.2.0", "v1.2.0", false},
+		{"v1.1.0", "v1.2.0", false},
+		{"v1.4.0-beta.1", "v1.3.2", true},
+		{"v1.4.0-beta.2", "v1.4.0-beta.1", true},
+		{"v1.4.0-beta.10", "v1.4.0-beta.2", true},
+		{"v1.4.0-rc.1", "v1.4.0-beta.9", true},
+		{"v1.4.0", "v1.4.0-beta.2", true},
+		{"v1.4.0-beta.2", "v1.4.0", false},
+		{"v1.4.0-beta.1", "v1.4.0-beta.1", false},
 	}
-	if !isNewerVersion("2.0.0", "v1.9.9") {
-		t.Errorf("expected 2.0.0 > v1.9.9")
-	}
-	if isNewerVersion("v1.2.0", "v1.2.0") {
-		t.Errorf("expected v1.2.0 == v1.2.0")
-	}
-	if isNewerVersion("v1.1.0", "v1.2.0") {
-		t.Errorf("expected v1.1.0 < v1.2.0")
+	for _, tc := range cases {
+		if got := isNewerVersion(tc.remote, tc.current); got != tc.wantNewer {
+			t.Errorf("isNewerVersion(%q, %q) = %v, want %v", tc.remote, tc.current, got, tc.wantNewer)
+		}
 	}
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	// Test stable endpoint
+	srvStable := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, `{"tag_name":"v9.9.9","assets":[{"name":"GoSwitch.exe","browser_download_url":"http://example.com/GoSwitch.exe"}]}`)
 	}))
-	defer srv.Close()
+	defer srvStable.Close()
 
-	ver, dl, hasUpd, err := checkForUpdate(srv.URL, "")
+	ver, dl, hasUpd, err := checkForUpdate(srvStable.URL, "", false)
 	if err != nil {
-		t.Fatalf("checkForUpdate failed: %v", err)
+		t.Fatalf("checkForUpdate stable failed: %v", err)
 	}
 	if !hasUpd || ver != "v9.9.9" || dl != "http://example.com/GoSwitch.exe" {
-		t.Errorf("unexpected result: ver=%q dl=%q hasUpd=%v", ver, dl, hasUpd)
-	}
-}
-
-func TestShouldSwitchLive(t *testing.T) {
-	det, err := NewDetector()
-	if err != nil {
-		t.Fatalf("NewDetector failed: %v", err)
+		t.Errorf("unexpected stable result: ver=%q dl=%q hasUpd=%v", ver, dl, hasUpd)
 	}
 
-	tests := []struct {
-		input      string
-		curLang    Lang
-		wantSwitch bool
-		wantLang   Lang
-	}{
-		{"ghbd", LangEN, true, LangRU},     // прив (prefix of привет)
-		{"drk.", LangEN, true, LangRU},     // вклю (OEM dot)
-		{"рудд", LangRU, true, LangEN},     // hell (prefix of hello)
-		{"kub", LangEN, false, LangEN},     // valid EN prefix (kubernetes)
-		{"don'", LangEN, false, LangEN},    // contraction in progress
-		{"http", LangEN, false, LangEN},    // tech prefix
-		{"SQL", LangEN, false, LangEN},     // all-caps abbreviation
-		{"hello", LangEN, false, LangEN},   // valid EN word
-		{"привет", LangRU, false, LangRU},  // valid RU word
-	}
-
-	for _, tc := range tests {
-		keys := strToKeyPresses(tc.input, tc.curLang)
-		gotLang, gotSwitch := det.ShouldSwitchLive(keys, tc.curLang)
-		if gotSwitch != tc.wantSwitch || gotLang != tc.wantLang {
-			t.Errorf("live(%q, %v): got switch=%v lang=%v, want switch=%v lang=%v",
-				tc.input, tc.curLang, gotSwitch, gotLang, tc.wantSwitch, tc.wantLang)
+	// Test beta channel rewriting /releases/latest -> /releases?per_page=10 and selecting newest prerelease
+	srvBeta := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/releases" {
+			fmt.Fprint(w, `[
+				{"tag_name":"v9.9.9-beta.2","prerelease":true,"draft":false,"assets":[{"name":"GoSwitch.exe","browser_download_url":"http://example.com/beta2.exe"}]},
+				{"tag_name":"v9.9.9-beta.1","prerelease":true,"draft":false,"assets":[{"name":"GoSwitch.exe","browser_download_url":"http://example.com/beta1.exe"}]},
+				{"tag_name":"v9.9.8","prerelease":false,"draft":false,"assets":[{"name":"GoSwitch.exe","browser_download_url":"http://example.com/stable.exe"}]}
+			]`)
+			return
 		}
+		fmt.Fprint(w, `{"tag_name":"v9.9.8","prerelease":false,"assets":[{"name":"GoSwitch.exe","browser_download_url":"http://example.com/stable.exe"}]}`)
+	}))
+	defer srvBeta.Close()
+
+	ver, dl, hasUpd, err = checkForUpdate(srvBeta.URL+"/releases/latest", "", true)
+	if err != nil {
+		t.Fatalf("checkForUpdate beta failed: %v", err)
+	}
+	if !hasUpd || ver != "v9.9.9-beta.2" || dl != "http://example.com/beta2.exe" {
+		t.Errorf("unexpected beta result: ver=%q dl=%q hasUpd=%v", ver, dl, hasUpd)
+	}
+
+	// Same server with betaChannel=false should return stable v9.9.8
+	ver, dl, hasUpd, err = checkForUpdate(srvBeta.URL+"/releases/latest", "", false)
+	if err != nil {
+		t.Fatalf("checkForUpdate non-beta failed: %v", err)
+	}
+	if !hasUpd || ver != "v9.9.8" || dl != "http://example.com/stable.exe" {
+		t.Errorf("unexpected non-beta result: ver=%q dl=%q hasUpd=%v", ver, dl, hasUpd)
 	}
 }
 

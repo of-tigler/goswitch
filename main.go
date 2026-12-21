@@ -135,7 +135,7 @@ func showTrayMenu(hwnd uintptr) {
 
 func checkUpdateInteractive(hwnd uintptr) {
 	cfg := globalSwitcher.GetConfig()
-	remoteVer, dlURL, hasUpdate, err := checkForUpdate(cfg.UpdateURL, cfg.UpdateToken)
+	remoteVer, dlURL, hasUpdate, err := checkForUpdate(cfg.UpdateURL, cfg.UpdateToken, cfg.BetaChannel)
 	title, _ := syscall.UTF16PtrFromString("Обновление GoSwitch")
 	if err != nil {
 		msg, _ := syscall.UTF16PtrFromString(fmt.Sprintf("Не удалось проверить обновления:\n%v", err))
@@ -167,17 +167,23 @@ func showAboutDialog(hwnd uintptr) {
 		"GoSwitch %s\n"+
 			"Лёгкий нативный автопереключатель раскладки EN ↔ RU на Go.\n\n"+
 			"Статистика текущей сессии:\n"+
-			"• Исправлено слов: %d\n\n"+
+			"• Переключено слов: %d\n"+
+			"• Исправлено опечаток/регистра: %d\n\n"+
 			"Возможности:\n"+
-			"• Автоматическое исправление раскладки по словарям (~100 000 слов + user_dict.txt) и эвристике.\n"+
-			"• Клавиша Pause/Break — ручной перевод слова или откат последнего автопереключения (с добавлением в исключения).\n"+
-			"• Автопауза в полноэкранных приложениях и играх (Game Mode).\n\n"+
-			"Файл настроек и исключений:\n%s\n"+
-			"Пользовательский словарь:\n%s",
+			"• Умное переключение раскладки (словари ~100 000 слов + N-gram модель + user_dict.txt).\n"+
+			"• Автоисправление опечаток и регистра (ПРивет → Привет, пРИВЕТ → Привет, привте → привет).\n"+
+			"• Клавиша Pause/Break — ручной перевод слова или откат с добавлением в исключения.\n"+
+			"• Автопауза в полноэкранных приложениях и играх (Game Mode).\n"+
+			"• OTA-обновления с поддержкой Beta-канала.\n\n"+
+			"Файл настроек:\n%s\n"+
+			"Пользовательский словарь:\n%s\n"+
+			"Правила автоисправления:\n%s",
 		AppVersion,
 		globalSwitcher.SwitchCount(),
+		globalSwitcher.CorrectCount(),
 		getConfigPath(),
 		getUserDictPath(),
+		getAutoCorrectPath(),
 	)
 	text, _ := syscall.UTF16PtrFromString(msgText)
 	// MB_OK (0x0) | MB_ICONINFORMATION (0x40) | MB_SETFOREGROUND (0x10000)
@@ -203,17 +209,19 @@ func wndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 }
 
 func formatTrayTip() string {
-	count := int64(0)
+	swCount := int64(0)
+	acCount := int64(0)
 	enabled := true
 	if globalSwitcher != nil {
-		count = globalSwitcher.SwitchCount()
+		swCount = globalSwitcher.SwitchCount()
+		acCount = globalSwitcher.CorrectCount()
 		enabled = globalSwitcher.IsEnabled()
 	}
 	state := "ВКЛ"
 	if !enabled {
 		state = "ВЫКЛ"
 	}
-	return fmt.Sprintf("GoSwitch: %s | Исправлено: %d", state, count)
+	return fmt.Sprintf("GoSwitch %s: %s | Перекл: %d | Опечатки: %d", AppVersion, state, swCount, acCount)
 }
 
 func updateTrayIcon(hwnd uintptr) {
@@ -304,8 +312,14 @@ func main() {
 	if err := det.LoadUserDict(userDictPath); err != nil {
 		logErr("LoadUserDict error: %v", err)
 	}
+	ac := NewAutoCorrector(det)
+	autoCorrectPath := getAutoCorrectPath()
+	ensureDefaultAutoCorrectFile(autoCorrectPath)
+	if err := ac.LoadUserRules(autoCorrectPath); err != nil {
+		logErr("LoadUserRules error: %v", err)
+	}
 	cfg := loadConfig()
-	globalSwitcher = NewSwitcher(det, cfg)
+	globalSwitcher = NewSwitcher(det, ac, cfg)
 
 	hInst, _, _ := procGetModuleHandleW.Call(0)
 	className, _ := syscall.UTF16PtrFromString("GoSwitchTrayClass")

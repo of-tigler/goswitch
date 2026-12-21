@@ -13,8 +13,10 @@ import (
 type Config struct {
 	Enabled           bool     `json:"enabled"`
 	LiveSwitch        bool     `json:"live_switch"`
+	AutoCorrect       bool     `json:"auto_correct"`
 	PauseInFullscreen bool     `json:"pause_in_fullscreen"`
 	AutoUpdate        bool     `json:"auto_update"`
+	BetaChannel       bool     `json:"beta_channel"`
 	UpdateURL         string   `json:"update_url,omitempty"`
 	UpdateToken       string   `json:"update_token,omitempty"`
 	ExcludedPrograms  []string `json:"excluded_programs"`
@@ -33,8 +35,10 @@ func loadConfig() Config {
 	cfg := Config{
 		Enabled:           true,
 		LiveSwitch:        true,
+		AutoCorrect:       true,
 		PauseInFullscreen: true,
 		AutoUpdate:        true,
+		BetaChannel:       isPrereleaseVersion(AppVersion),
 		UpdateURL:         DefaultUpdateURL,
 		ExcludedPrograms: []string{
 			"mstsc.exe",
@@ -64,37 +68,47 @@ func saveConfig(cfg Config) {
 }
 
 type replaceTask struct {
-	hwnd       uintptr
-	eraseCount int
-	targetLang Lang
-	text       string
-	trailingVK uint16 // e.g., VK_SPACE, VK_RETURN, VK_TAB, or 0
-	countStat  bool
+	hwnd         uintptr
+	eraseCount   int
+	targetLang   Lang
+	switchLayout bool
+	text         string
+	trailingVK   uint16 // e.g., VK_SPACE, VK_RETURN, VK_TAB, or 0
+	countStat    bool
+	countCorrect bool
 }
 
 type Switcher struct {
 	mu                sync.Mutex
 	detector          *Detector
+	corrector         *AutoCorrector
 	cfg               Config
 	enabled           atomic.Bool
 	liveSwitch        atomic.Bool
+	autoCorrect       atomic.Bool
 	pauseInFullscreen atomic.Bool
 	switchCount       atomic.Int64
+	correctCount      atomic.Int64
 	onSwitch          func()
 	buffer            []KeyPress
 	lastHWND          uintptr
 	lastWord          []KeyPress
 	lastWordLang      Lang
 	lastSwitched      bool
+	lastTrailingVK    uint16
+	lastAutoCorrected bool
+	lastOrigText      string
+	lastFixedText     string
 	ignoredWords      map[string]bool
 	excludedSet       map[string]bool
 	tasks             chan replaceTask
 }
 
-func NewSwitcher(det *Detector, cfg Config) *Switcher {
+func NewSwitcher(det *Detector, ac *AutoCorrector, cfg Config) *Switcher {
 	s := &Switcher{
-		detector: det,
-		tasks:    make(chan replaceTask, 16),
+		detector:  det,
+		corrector: ac,
+		tasks:     make(chan replaceTask, 16),
 	}
 	s.applyConfigLocked(cfg)
 	go s.worker()
@@ -129,6 +143,7 @@ func (s *Switcher) applyConfigLocked(cfg Config) {
 	s.ignoredWords = ign
 	s.enabled.Store(cfg.Enabled)
 	s.liveSwitch.Store(cfg.LiveSwitch)
+	s.autoCorrect.Store(cfg.AutoCorrect)
 	s.pauseInFullscreen.Store(cfg.PauseInFullscreen)
 }
 
@@ -152,6 +167,10 @@ func (s *Switcher) SwitchCount() int64 {
 	return s.switchCount.Load()
 }
 
+func (s *Switcher) CorrectCount() int64 {
+	return s.correctCount.Load()
+}
+
 func (s *Switcher) IsEnabled() bool {
 	return s.enabled.Load()
 }
@@ -173,11 +192,15 @@ func (s *Switcher) worker() {
 		if isSmartEditControl(focusHwnd) {
 			if t.trailingVK == VK_SPACE {
 				if replaceTextDirect(focusHwnd, t.eraseCount, t.text+" ") {
-					switchWindowLayout(t.hwnd, t.targetLang)
+					if t.switchLayout {
+						switchWindowLayout(t.hwnd, t.targetLang)
+					}
 					replaced = true
 				}
 			} else if replaceTextDirect(focusHwnd, t.eraseCount, t.text) {
-				switchWindowLayout(t.hwnd, t.targetLang)
+				if t.switchLayout {
+					switchWindowLayout(t.hwnd, t.targetLang)
+				}
 				if t.trailingVK != 0 {
 					sendVK(t.trailingVK, 1)
 				}
@@ -187,8 +210,10 @@ func (s *Switcher) worker() {
 
 		if !replaced {
 			sendVK(VK_BACK, t.eraseCount)
-			switchWindowLayout(t.hwnd, t.targetLang)
-			time.Sleep(15 * time.Millisecond)
+			if t.switchLayout {
+				switchWindowLayout(t.hwnd, t.targetLang)
+				time.Sleep(15 * time.Millisecond)
+			}
 			sendUnicodeString(t.text)
 			if t.trailingVK != 0 {
 				sendVK(t.trailingVK, 1)
@@ -201,6 +226,12 @@ func (s *Switcher) worker() {
 				s.onSwitch()
 			}
 		}
+		if t.countCorrect {
+			s.correctCount.Add(1)
+			if s.onSwitch != nil {
+				s.onSwitch()
+			}
+		}
 	}
 }
 
@@ -209,6 +240,24 @@ func (s *Switcher) ClearBuffer() {
 	defer s.mu.Unlock()
 	s.buffer = s.buffer[:0]
 	s.lastSwitched = false
+	s.lastAutoCorrected = false
+}
+
+func (s *Switcher) addIgnoredWordLocked(w string) {
+	w = strings.TrimSpace(w)
+	if w == "" || s.ignoredWords[w] {
+		return
+	}
+	s.ignoredWords[w] = true
+	s.cfg.IgnoredWords = append(s.cfg.IgnoredWords, w)
+	saveConfig(s.cfg)
+}
+
+func (s *Switcher) isIgnoredLocked(word string) bool {
+	if s.ignoredWords[word] {
+		return true
+	}
+	return s.ignoredWords[strings.ToLower(word)]
 }
 
 // HandleKey returns true if the key event should be swallowed (because we will re-emit it after replacement)
@@ -231,7 +280,6 @@ func (s *Switcher) HandleKey(vk uint32) bool {
 	alt := isKeyDown(VK_MENU) || isKeyDown(VK_LMENU) || isKeyDown(VK_RMENU)
 	win := isKeyDown(VK_LWIN) || isKeyDown(VK_RWIN)
 
-	// Ctrl+Z right after auto-switch? Let user undo naturally or clear buffer
 	if ctrl || alt || win {
 		s.ClearBuffer()
 		return false
@@ -261,10 +309,12 @@ func (s *Switcher) HandleKey(vk uint32) bool {
 		s.buffer = s.buffer[:0]
 		s.lastWord = nil
 		s.lastSwitched = false
+		s.lastAutoCorrected = false
+		s.lastTrailingVK = 0
 		s.lastHWND = hwnd
 	}
 
-	// Pause/Break key: manually convert last word (or current buffer)
+	// Pause/Break key: manually convert last word (or current buffer), or revert auto-switch / autocorrect
 	if vk == VK_PAUSE {
 		if len(s.buffer) > 0 {
 			altLang := LangRU
@@ -275,42 +325,65 @@ func (s *Switcher) HandleKey(vk uint32) bool {
 			n := len(s.buffer)
 			s.lastWord = append([]KeyPress(nil), s.buffer...)
 			s.lastWordLang = altLang
-			s.lastSwitched = true
+			s.lastSwitched = false
+			s.lastAutoCorrected = false
+			s.lastTrailingVK = 0
 			s.buffer = s.buffer[:0]
 			s.tasks <- replaceTask{
-				hwnd:       hwnd,
-				eraseCount: n,
-				targetLang: altLang,
-				text:       newText,
-				trailingVK: 0,
-				countStat:  true,
+				hwnd:         hwnd,
+				eraseCount:   n,
+				targetLang:   altLang,
+				switchLayout: true,
+				text:         newText,
+				trailingVK:   0,
+				countStat:    true,
+			}
+			return true
+		} else if s.lastAutoCorrected && s.lastOrigText != "" {
+			// Revert autocorrection and ignore original word permanently
+			s.addIgnoredWordLocked(s.lastOrigText)
+			eraseCount := len([]rune(s.lastFixedText))
+			trailing := s.lastTrailingVK
+			if trailing != 0 {
+				eraseCount++
+			}
+			origText := s.lastOrigText
+			s.lastAutoCorrected = false
+			s.tasks <- replaceTask{
+				hwnd:         hwnd,
+				eraseCount:   eraseCount,
+				targetLang:   s.lastWordLang,
+				switchLayout: false,
+				text:         origText,
+				trailingVK:   trailing,
 			}
 			return true
 		} else if len(s.lastWord) > 0 {
-			// Revert or toggle last word (+1 for the trailing space)
+			// Revert or toggle last word
 			altLang := LangRU
 			if s.lastWordLang == LangRU {
 				altLang = LangEN
 			}
 			if s.lastSwitched {
-				// User manually reverted an auto-switched word -> ignore it permanently
-				w := wordToString(s.lastWord, s.lastWordLang)
-				if !s.ignoredWords[w] {
-					s.ignoredWords[w] = true
-					s.cfg.IgnoredWords = append(s.cfg.IgnoredWords, w)
-					saveConfig(s.cfg)
-				}
+				// User manually reverted an auto-switched word -> ignore the ORIGINAL word permanently
+				origWord := wordToString(s.lastWord, altLang)
+				s.addIgnoredWordLocked(origWord)
 			}
 			newText := wordToString(s.lastWord, altLang)
-			n := len(s.lastWord) + 1
+			n := len(s.lastWord)
+			trailing := s.lastTrailingVK
+			if trailing != 0 {
+				n++
+			}
 			s.lastWordLang = altLang
 			s.lastSwitched = false
 			s.tasks <- replaceTask{
-				hwnd:       hwnd,
-				eraseCount: n,
-				targetLang: altLang,
-				text:       newText,
-				trailingVK: VK_SPACE,
+				hwnd:         hwnd,
+				eraseCount:   n,
+				targetLang:   altLang,
+				switchLayout: true,
+				text:         newText,
+				trailingVK:   trailing,
 			}
 			return true
 		}
@@ -329,29 +402,60 @@ func (s *Switcher) HandleKey(vk uint32) bool {
 	if vk == VK_SPACE || vk == VK_RETURN || vk == VK_TAB {
 		if len(s.buffer) >= 2 {
 			curWord := wordToString(s.buffer, curLang)
-			if !s.ignoredWords[curWord] {
+			if !s.isIgnoredLocked(curWord) {
+				// 1. Check layout switch
 				if targetLang, ok := s.detector.ShouldSwitch(s.buffer, curLang); ok {
 					newText := wordToString(s.buffer, targetLang)
 					n := len(s.buffer)
 					s.lastWord = append([]KeyPress(nil), s.buffer...)
 					s.lastWordLang = targetLang
 					s.lastSwitched = true
+					s.lastAutoCorrected = false
+					s.lastTrailingVK = uint16(vk)
 					s.buffer = s.buffer[:0]
 					s.tasks <- replaceTask{
-						hwnd:       hwnd,
-						eraseCount: n,
-						targetLang: targetLang,
-						text:       newText,
-						trailingVK: uint16(vk),
-						countStat:  true,
+						hwnd:         hwnd,
+						eraseCount:   n,
+						targetLang:   targetLang,
+						switchLayout: true,
+						text:         newText,
+						trailingVK:   uint16(vk),
+						countStat:    true,
 					}
 					return true
+				}
+
+				// 2. Check typo / case autocorrection (within current layout)
+				if s.autoCorrect.Load() && s.corrector != nil && len(s.buffer) >= 3 {
+					if fixedText, ok := s.corrector.Correct(s.buffer, curLang); ok && fixedText != curWord {
+						n := len(s.buffer)
+						s.lastWord = append([]KeyPress(nil), s.buffer...)
+						s.lastWordLang = curLang
+						s.lastSwitched = false
+						s.lastAutoCorrected = true
+						s.lastOrigText = curWord
+						s.lastFixedText = fixedText
+						s.lastTrailingVK = uint16(vk)
+						s.buffer = s.buffer[:0]
+						s.tasks <- replaceTask{
+							hwnd:         hwnd,
+							eraseCount:   n,
+							targetLang:   curLang,
+							switchLayout: false,
+							text:         fixedText,
+							trailingVK:   uint16(vk),
+							countCorrect: true,
+						}
+						return true
+					}
 				}
 			}
 		}
 		s.lastWord = append([]KeyPress(nil), s.buffer...)
 		s.lastWordLang = curLang
 		s.lastSwitched = false
+		s.lastAutoCorrected = false
+		s.lastTrailingVK = uint16(vk)
 		s.buffer = s.buffer[:0]
 		return false
 	}
@@ -363,6 +467,7 @@ func (s *Switcher) HandleKey(vk uint32) bool {
 	if !ok {
 		s.buffer = s.buffer[:0]
 		s.lastSwitched = false
+		s.lastAutoCorrected = false
 		return false
 	}
 
@@ -370,23 +475,26 @@ func (s *Switcher) HandleKey(vk uint32) bool {
 		s.buffer = append(s.buffer, kp)
 	}
 
-	if s.liveSwitch.Load() && len(s.buffer) >= 3 {
+	if s.liveSwitch.Load() && len(s.buffer) >= 4 {
 		curWord := wordToString(s.buffer, curLang)
-		if !s.ignoredWords[curWord] {
+		if !s.isIgnoredLocked(curWord) {
 			if targetLang, ok := s.detector.ShouldSwitchLive(s.buffer, curLang); ok {
 				newText := wordToString(s.buffer, targetLang)
 				eraseCount := len(s.buffer) - 1 // current key is swallowed
 				s.lastWord = append([]KeyPress(nil), s.buffer...)
 				s.lastWordLang = targetLang
 				s.lastSwitched = true
+				s.lastAutoCorrected = false
+				s.lastTrailingVK = 0
 				s.buffer = s.buffer[:0]
 				s.tasks <- replaceTask{
-					hwnd:       hwnd,
-					eraseCount: eraseCount,
-					targetLang: targetLang,
-					text:       newText,
-					trailingVK: 0,
-					countStat:  true,
+					hwnd:         hwnd,
+					eraseCount:   eraseCount,
+					targetLang:   targetLang,
+					switchLayout: true,
+					text:         newText,
+					trailingVK:   0,
+					countStat:    true,
 				}
 				return true
 			}

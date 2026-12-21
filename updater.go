@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	AppVersion       = "v1.3.2"
+	AppVersion       = "v1.4.0-beta.1"
 	DefaultUpdateURL = "https://api.github.com/repos/of-tigler/goswitch/releases/latest"
 )
 
@@ -26,10 +26,12 @@ type releaseAsset struct {
 }
 
 type releaseResponse struct {
-	TagName string         `json:"tag_name"`
-	Assets  []releaseAsset `json:"assets"`
-	Version string         `json:"version"`
-	URL     string         `json:"url"`
+	TagName    string         `json:"tag_name"`
+	Draft      bool           `json:"draft"`
+	Prerelease bool           `json:"prerelease"`
+	Assets     []releaseAsset `json:"assets"`
+	Version    string         `json:"version"`
+	URL        string         `json:"url"`
 }
 
 func cleanupOldBinary() {
@@ -46,11 +48,16 @@ func cleanupOldBinary() {
 	}
 }
 
-func parseSemver(v string) (int, int, int) {
+func parseSemverFull(v string) (int, int, int, string) {
 	v = strings.TrimSpace(v)
 	v = strings.TrimPrefix(v, "v")
 	v = strings.TrimPrefix(v, "V")
-	if idx := strings.IndexAny(v, "-+"); idx != -1 {
+	if idx := strings.IndexByte(v, '+'); idx != -1 {
+		v = v[:idx]
+	}
+	var pre string
+	if idx := strings.IndexByte(v, '-'); idx != -1 {
+		pre = v[idx+1:]
 		v = v[:idx]
 	}
 	parts := strings.Split(v, ".")
@@ -59,19 +66,86 @@ func parseSemver(v string) (int, int, int) {
 		n, _ := strconv.Atoi(parts[i])
 		nums[i] = n
 	}
-	return nums[0], nums[1], nums[2]
+	return nums[0], nums[1], nums[2], pre
+}
+
+func isPrereleaseVersion(v string) bool {
+	_, _, _, pre := parseSemverFull(v)
+	return pre != ""
+}
+
+func comparePrerelease(a, b string) int {
+	if a == b {
+		return 0
+	}
+	if a == "" {
+		return 1 // stable > prerelease
+	}
+	if b == "" {
+		return -1
+	}
+	ap := strings.Split(a, ".")
+	bp := strings.Split(b, ".")
+	for i := 0; i < len(ap) && i < len(bp); i++ {
+		if ap[i] == bp[i] {
+			continue
+		}
+		ai, aErr := strconv.Atoi(ap[i])
+		bi, bErr := strconv.Atoi(bp[i])
+		if aErr == nil && bErr == nil {
+			if ai < bi {
+				return -1
+			}
+			return 1
+		}
+		if ap[i] < bp[i] {
+			return -1
+		}
+		return 1
+	}
+	if len(ap) < len(bp) {
+		return -1
+	}
+	return 1
+}
+
+func compareVersions(a, b string) int {
+	aMaj, aMin, aPat, aPre := parseSemverFull(a)
+	bMaj, bMin, bPat, bPre := parseSemverFull(b)
+	if aMaj != bMaj {
+		if aMaj < bMaj {
+			return -1
+		}
+		return 1
+	}
+	if aMin != bMin {
+		if aMin < bMin {
+			return -1
+		}
+		return 1
+	}
+	if aPat != bPat {
+		if aPat < bPat {
+			return -1
+		}
+		return 1
+	}
+	return comparePrerelease(aPre, bPre)
 }
 
 func isNewerVersion(remote, current string) bool {
-	rMaj, rMin, rPat := parseSemver(remote)
-	cMaj, cMin, cPat := parseSemver(current)
-	if rMaj != cMaj {
-		return rMaj > cMaj
+	return compareVersions(remote, current) > 0
+}
+
+func resolveUpdateURL(updateURL string, betaChannel bool) string {
+	u := strings.TrimSpace(updateURL)
+	if betaChannel {
+		trimmed := strings.TrimRight(u, "/")
+		if strings.HasSuffix(trimmed, "/releases/latest") {
+			return strings.TrimSuffix(trimmed, "/latest") + "?per_page=10"
+		}
 	}
-	if rMin != cMin {
-		return rMin > cMin
-	}
-	return rPat > cPat
+	return u
 }
 
 func isLocalOrUNCPath(p string) bool {
@@ -118,15 +192,34 @@ func checkLocalUpdate(updatePath string) (string, string, bool, error) {
 	return "новая сборка", p, true, nil
 }
 
-func checkForUpdate(updateURL, token string) (string, string, bool, error) {
+func extractReleaseInfo(rel releaseResponse) (string, string) {
+	remoteVer := rel.TagName
+	if remoteVer == "" {
+		remoteVer = rel.Version
+	}
+	downloadURL := rel.URL
+	for _, a := range rel.Assets {
+		if strings.EqualFold(a.Name, "GoSwitch.exe") || strings.HasSuffix(strings.ToLower(a.Name), ".exe") {
+			downloadURL = a.BrowserDownloadURL
+			if strings.EqualFold(a.Name, "GoSwitch.exe") {
+				break
+			}
+		}
+	}
+	return remoteVer, downloadURL
+}
+
+func checkForUpdate(updateURL, token string, betaChannel bool) (string, string, bool, error) {
 	if strings.TrimSpace(updateURL) == "" {
 		return "", "", false, fmt.Errorf("update_url не задан")
 	}
 	if isLocalOrUNCPath(updateURL) {
 		return checkLocalUpdate(updateURL)
 	}
+
+	effectiveURL := resolveUpdateURL(updateURL, betaChannel)
 	client := &http.Client{Timeout: 10 * time.Second}
-	req, err := http.NewRequest(http.MethodGet, updateURL, nil)
+	req, err := http.NewRequest(http.MethodGet, effectiveURL, nil)
 	if err != nil {
 		return "", "", false, err
 	}
@@ -148,27 +241,54 @@ func checkForUpdate(updateURL, token string) (string, string, bool, error) {
 		return "", "", false, fmt.Errorf("сервер вернул статус %d", resp.StatusCode)
 	}
 
-	var rel releaseResponse
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&rel); err != nil {
-		return "", "", false, fmt.Errorf("ошибка разбора ответа: %w", err)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	if err != nil {
+		return "", "", false, fmt.Errorf("ошибка чтения ответа: %w", err)
 	}
+	trimmed := bytes.TrimSpace(body)
 
-	remoteVer := rel.TagName
-	if remoteVer == "" {
-		remoteVer = rel.Version
-	}
-	if remoteVer == "" {
-		return "", "", false, fmt.Errorf("не удалось определить версию в ответе сервера")
-	}
+	var bestRel releaseResponse
+	found := false
 
-	downloadURL := rel.URL
-	for _, a := range rel.Assets {
-		if strings.EqualFold(a.Name, "GoSwitch.exe") || strings.HasSuffix(strings.ToLower(a.Name), ".exe") {
-			downloadURL = a.BrowserDownloadURL
-			if strings.EqualFold(a.Name, "GoSwitch.exe") {
-				break
+	if len(trimmed) > 0 && trimmed[0] == '[' {
+		var list []releaseResponse
+		if err := json.Unmarshal(trimmed, &list); err != nil {
+			return "", "", false, fmt.Errorf("ошибка разбора списка релизов: %w", err)
+		}
+		for _, r := range list {
+			if r.Draft {
+				continue
+			}
+			ver, dl := extractReleaseInfo(r)
+			if ver == "" || dl == "" {
+				continue
+			}
+			if !betaChannel && (r.Prerelease || isPrereleaseVersion(ver)) {
+				continue
+			}
+			if !found {
+				bestRel = r
+				found = true
+			} else {
+				bestVer, _ := extractReleaseInfo(bestRel)
+				if compareVersions(ver, bestVer) > 0 {
+					bestRel = r
+				}
 			}
 		}
+		if !found {
+			return AppVersion, "", false, nil
+		}
+	} else {
+		if err := json.Unmarshal(trimmed, &bestRel); err != nil {
+			return "", "", false, fmt.Errorf("ошибка разбора ответа: %w", err)
+		}
+		found = true
+	}
+
+	remoteVer, downloadURL := extractReleaseInfo(bestRel)
+	if remoteVer == "" {
+		return "", "", false, fmt.Errorf("не удалось определить версию в ответе сервера")
 	}
 
 	if !isNewerVersion(remoteVer, AppVersion) {
@@ -289,7 +409,7 @@ func startAutoUpdateLoop() {
 			if globalSwitcher != nil {
 				cfg := globalSwitcher.GetConfig()
 				if cfg.AutoUpdate && cfg.UpdateURL != "" {
-					_, dlURL, hasUpdate, err := checkForUpdate(cfg.UpdateURL, cfg.UpdateToken)
+					_, dlURL, hasUpdate, err := checkForUpdate(cfg.UpdateURL, cfg.UpdateToken, cfg.BetaChannel)
 					if err != nil {
 						logErr("AutoUpdate check: %v", err)
 					} else if hasUpdate && dlURL != "" {
