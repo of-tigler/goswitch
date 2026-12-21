@@ -139,3 +139,80 @@ func wordToString(keys []KeyPress, lang Lang) string {
 	}
 	return string(buf)
 }
+
+var (
+	enToRuRune map[rune]rune
+	ruToEnRune map[rune]rune
+)
+
+func init() {
+	enToRuRune = make(map[rune]rune, len(keyTable)*2)
+	ruToEnRune = make(map[rune]rune, len(keyTable)*2)
+
+	// Priority 1: Letters A-Z and OEM keys that map to Russian letters
+	for vk := uint32(0x41); vk <= 0x5A; vk++ {
+		m := keyTable[vk]
+		enToRuRune[m.en] = m.ru
+		enToRuRune[m.enShift] = m.ruShift
+		ruToEnRune[m.ru] = m.en
+		ruToEnRune[m.ruShift] = m.enShift
+	}
+	for _, vk := range []uint32{0xBA, 0xBC, 0xBE, 0xC0, 0xDB, 0xDD, 0xDE} {
+		m := keyTable[vk]
+		enToRuRune[m.en] = m.ru
+		enToRuRune[m.enShift] = m.ruShift
+		ruToEnRune[m.ru] = m.en
+		ruToEnRune[m.ruShift] = m.enShift
+	}
+	// Priority 2: Punctuation / number-row shifted symbols (only if not already mapped)
+	for _, vk := range []uint32{0xBF, 0x32, 0x33, 0x34, 0x36, 0x37, 0xDC} {
+		m := keyTable[vk]
+		if m.en != m.ru {
+			if _, exists := enToRuRune[m.en]; !exists {
+				enToRuRune[m.en] = m.ru
+			}
+			if _, exists := ruToEnRune[m.ru]; !exists {
+				ruToEnRune[m.ru] = m.en
+			}
+		}
+		if m.enShift != m.ruShift {
+			if _, exists := enToRuRune[m.enShift]; !exists {
+				enToRuRune[m.enShift] = m.ruShift
+			}
+			if _, exists := ruToEnRune[m.ruShift]; !exists {
+				ruToEnRune[m.ruShift] = m.enShift
+			}
+		}
+	}
+}
+
+// ConvertStringLayout converts an arbitrary selected string between EN and RU layouts
+// by auto-detecting which script is dominant in the input.
+func ConvertStringLayout(s string) (string, Lang) {
+	latCount := 0
+	cyrCount := 0
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') {
+			latCount++
+		} else if (r >= 'а' && r <= 'я') || (r >= 'А' && r <= 'Я') || r == 'ё' || r == 'Ё' {
+			cyrCount++
+		}
+	}
+
+	targetLang := LangRU
+	table := enToRuRune
+	if cyrCount > latCount {
+		targetLang = LangEN
+		table = ruToEnRune
+	}
+
+	var out []rune
+	for _, r := range s {
+		if mapped, ok := table[r]; ok {
+			out = append(out, mapped)
+		} else {
+			out = append(out, r)
+		}
+	}
+	return string(out), targetLang
+}

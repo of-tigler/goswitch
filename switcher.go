@@ -68,14 +68,15 @@ func saveConfig(cfg Config) {
 }
 
 type replaceTask struct {
-	hwnd         uintptr
-	eraseCount   int
-	targetLang   Lang
-	switchLayout bool
-	text         string
-	trailingVK   uint16 // e.g., VK_SPACE, VK_RETURN, VK_TAB, or 0
-	countStat    bool
-	countCorrect bool
+	hwnd             uintptr
+	eraseCount       int
+	targetLang       Lang
+	switchLayout     bool
+	convertSelection bool
+	text             string
+	trailingVK       uint16 // e.g., VK_SPACE, VK_RETURN, VK_TAB, or 0
+	countStat        bool
+	countCorrect     bool
 }
 
 type Switcher struct {
@@ -175,6 +176,10 @@ func (s *Switcher) IsEnabled() bool {
 	return s.enabled.Load()
 }
 
+func (s *Switcher) IsAutoCorrectEnabled() bool {
+	return s.autoCorrect.Load()
+}
+
 func (s *Switcher) ToggleEnabled() bool {
 	s.mu.Lock()
 	next := !s.enabled.Load()
@@ -185,8 +190,57 @@ func (s *Switcher) ToggleEnabled() bool {
 	return next
 }
 
+func (s *Switcher) ToggleAutoCorrect() bool {
+	s.mu.Lock()
+	next := !s.autoCorrect.Load()
+	s.autoCorrect.Store(next)
+	s.cfg.AutoCorrect = next
+	saveConfig(s.cfg)
+	s.mu.Unlock()
+	return next
+}
+
+func (s *Switcher) ReloadDictionaries() {
+	if s.detector != nil {
+		_ = s.detector.ReloadUserDict(getUserDictPath())
+	}
+	if s.corrector != nil {
+		_ = s.corrector.ReloadUserRules(getAutoCorrectPath())
+	}
+}
+
 func (s *Switcher) worker() {
 	for t := range s.tasks {
+		if t.convertSelection {
+			prevClip, hadPrev := getClipboardText()
+			const sentinel = "\x00__GS_EMPTY__\x00"
+			setClipboardText(sentinel)
+			sendCtrlKey('C')
+			time.Sleep(60 * time.Millisecond)
+
+			selected, ok := getClipboardText()
+			if ok && selected != "" && selected != sentinel {
+				converted, targetLang := ConvertStringLayout(selected)
+				if converted != selected {
+					setClipboardText(converted)
+					switchWindowLayout(t.hwnd, targetLang)
+					time.Sleep(15 * time.Millisecond)
+					sendCtrlKey('V')
+					time.Sleep(90 * time.Millisecond)
+					if t.countStat {
+						s.switchCount.Add(1)
+						if s.onSwitch != nil {
+							s.onSwitch()
+						}
+					}
+				}
+			}
+			if hadPrev {
+				setClipboardText(prevClip)
+			}
+			continue
+		}
+
 		replaced := false
 		focusHwnd := getFocusedControl(t.hwnd)
 		if isSmartEditControl(focusHwnd) {
@@ -314,8 +368,21 @@ func (s *Switcher) HandleKey(vk uint32) bool {
 		s.lastHWND = hwnd
 	}
 
-	// Pause/Break key: manually convert last word (or current buffer), or revert auto-switch / autocorrect
+	// Pause/Break key:
+	// - Shift + Pause/Break: convert selected text (entire phrase/sentence) via clipboard
+	// - Pause/Break: manually convert last word (or current buffer), or revert auto-switch / autocorrect
 	if vk == VK_PAUSE {
+		if isKeyDown(VK_SHIFT) || isKeyDown(VK_LSHIFT) || isKeyDown(VK_RSHIFT) {
+			s.buffer = s.buffer[:0]
+			s.lastSwitched = false
+			s.lastAutoCorrected = false
+			s.tasks <- replaceTask{
+				hwnd:             hwnd,
+				convertSelection: true,
+				countStat:        true,
+			}
+			return true
+		}
 		if len(s.buffer) > 0 {
 			altLang := LangRU
 			if curLang == LangRU {

@@ -252,25 +252,70 @@ func TestAutoCorrect(t *testing.T) {
 		{"пРИВЕТ", LangRU, true, "Привет"},
 		{"hELLO", LangEN, true, "Hello"},
 
-		// Built-in & transposition typo fixes
+		// Russian missing hyphens (-то, -либо, -нибудь, кое-, по-, во-, etc.)
+		{"какойто", LangRU, true, "какой-то"},
+		{"Какойто", LangRU, true, "Какой-то"},
+		{"какаято", LangRU, true, "какая-то"},
+		{"какието", LangRU, true, "какие-то"},
+		{"чтото", LangRU, true, "что-то"},
+		{"ктото", LangRU, true, "кто-то"},
+		{"гденибудь", LangRU, true, "где-нибудь"},
+		{"ктолибо", LangRU, true, "кто-либо"},
+		{"коекак", LangRU, true, "кое-как"},
+		{"помоему", LangRU, true, "по-моему"},
+		{"порусски", LangRU, true, "по-русски"},
+		{"вопервых", LangRU, true, "во-первых"},
+		{"всетаки", LangRU, true, "всё-таки"},
+		{"изза", LangRU, true, "из-за"},
+		{"чутьчуть", LangRU, true, "чуть-чуть"},
+
+		// English missing apostrophes
+		{"dont", LangEN, true, "don't"},
+		{"Dont", LangEN, true, "Don't"},
+		{"doesnt", LangEN, true, "doesn't"},
+		{"youre", LangEN, true, "you're"},
+		{"thats", LangEN, true, "that's"},
+		{"ive", LangEN, true, "I've"},
+
+		// Built-in, transposition, and accidental doubled-letter typo fixes
 		{"привте", LangRU, true, "привет"},
 		{"Привте", LangRU, true, "Привет"},
+		{"приивет", LangRU, true, "привет"},
+		{"спасиибо", LangRU, true, "спасибо"},
+		{"хороошо", LangRU, true, "хорошо"},
+		{"здраствуйте", LangRU, true, "здравствуйте"},
+		{"пожалуста", LangRU, true, "пожалуйста"},
+		{"следущий", LangRU, true, "следующий"},
+		{"извените", LangRU, true, "извините"},
 		{"просот", LangRU, true, "просто"},
 		{"програмам", LangRU, true, "программа"},
 		{"teh", LangEN, true, "the"},
 		{"Teh", LangEN, true, "The"},
 		{"becuase", LangEN, true, "because"},
 		{"helol", LangEN, true, "hello"},
+		{"helllo", LangEN, true, "hello"},
 
 		// User custom rule
 		{"спс", LangRU, true, "спасибо"},
 		{"Спс", LangRU, true, "Спасибо"},
 
-		// Must NOT touch valid words / acronyms / brands / code
+		// Must NOT touch valid words / acronyms / brands / code / non-hyphen words
 		{"привет", LangRU, false, ""},
 		{"Привет", LangRU, false, ""},
+		{"потихоньку", LangRU, false, ""},
+		{"лето", LangRU, false, ""},
+		{"фото", LangRU, false, ""},
+		{"пальто", LangRU, false, ""},
+		{"место", LangRU, false, ""},
+		{"класс", LangRU, false, ""},
+		{"программа", LangRU, false, ""},
 		{"hello", LangEN, false, ""},
 		{"Hello", LangEN, false, ""},
+		{"lets", LangEN, false, ""},
+		{"its", LangEN, false, ""},
+		{"well", LangEN, false, ""},
+		{"were", LangEN, false, ""},
+		{"book", LangEN, false, ""},
 		{"API", LangEN, false, ""},
 		{"IDs", LangEN, false, ""},
 		{"MHz", LangEN, false, ""},
@@ -289,6 +334,25 @@ func TestAutoCorrect(t *testing.T) {
 		if gotOK != tc.wantOK || (tc.wantOK && gotOut != tc.wantOut) {
 			t.Errorf("Correct(%q, %v): got (%q, %v), want (%q, %v)",
 				tc.input, tc.curLang, gotOut, gotOK, tc.wantOut, tc.wantOK)
+		}
+	}
+}
+
+func TestConvertStringLayout(t *testing.T) {
+	cases := []struct {
+		in       string
+		wantOut  string
+		wantLang Lang
+	}{
+		{"Ghbdtn? rfr ltkf&", "Привет, как дела?", LangRU},
+		{"Руддщб цщкдв!", "Hello, world!", LangEN},
+		{"ghjuhfvvf lkz gthtrk.xtybz", "программа для переключения", LangRU},
+	}
+	for _, tc := range cases {
+		gotOut, gotLang := ConvertStringLayout(tc.in)
+		if gotOut != tc.wantOut || gotLang != tc.wantLang {
+			t.Errorf("ConvertStringLayout(%q): got (%q, %v), want (%q, %v)",
+				tc.in, gotOut, gotLang, tc.wantOut, tc.wantLang)
 		}
 	}
 }

@@ -12,12 +12,14 @@ import (
 )
 
 const (
-	menuToggleEnabled   = 1001
-	menuToggleAutostart = 1002
-	menuOpenConfig      = 1003
-	menuCheckUpdate     = 1004
-	menuAbout           = 1005
-	menuExit            = 1006
+	menuToggleEnabled     = 1001
+	menuToggleAutoCorrect = 1002
+	menuToggleAutostart   = 1003
+	menuOpenConfig        = 1004
+	menuReloadDicts       = 1005
+	menuCheckUpdate       = 1006
+	menuAbout             = 1007
+	menuExit              = 1008
 )
 
 var (
@@ -91,21 +93,29 @@ func showTrayMenu(hwnd uintptr) {
 	if globalSwitcher.IsEnabled() {
 		enabledFlags |= MF_CHECKED
 	}
+	acFlags := uintptr(MF_STRING)
+	if globalSwitcher.IsAutoCorrectEnabled() {
+		acFlags |= MF_CHECKED
+	}
 	autoFlags := uintptr(MF_STRING)
 	if isAutostartEnabled() {
 		autoFlags |= MF_CHECKED
 	}
 
 	sEnabled, _ := syscall.UTF16PtrFromString("Автопереключение (вкл/выкл)")
+	sAutoCorrect, _ := syscall.UTF16PtrFromString("Автоисправление опечаток (вкл/выкл)")
 	sAuto, _ := syscall.UTF16PtrFromString("Запускать с Windows (автозапуск)")
 	sConfig, _ := syscall.UTF16PtrFromString("Настройки...")
+	sReload, _ := syscall.UTF16PtrFromString("Перезагрузить словари")
 	sUpdate, _ := syscall.UTF16PtrFromString("Проверить обновления...")
 	sAbout, _ := syscall.UTF16PtrFromString("О приложении")
 	sExit, _ := syscall.UTF16PtrFromString("Выход")
 
 	procAppendMenuW.Call(hMenu, enabledFlags, menuToggleEnabled, uintptr(unsafe.Pointer(sEnabled)))
+	procAppendMenuW.Call(hMenu, acFlags, menuToggleAutoCorrect, uintptr(unsafe.Pointer(sAutoCorrect)))
 	procAppendMenuW.Call(hMenu, autoFlags, menuToggleAutostart, uintptr(unsafe.Pointer(sAuto)))
 	procAppendMenuW.Call(hMenu, MF_STRING, menuOpenConfig, uintptr(unsafe.Pointer(sConfig)))
+	procAppendMenuW.Call(hMenu, MF_STRING, menuReloadDicts, uintptr(unsafe.Pointer(sReload)))
 	procAppendMenuW.Call(hMenu, MF_STRING, menuCheckUpdate, uintptr(unsafe.Pointer(sUpdate)))
 	procAppendMenuW.Call(hMenu, MF_SEPARATOR, 0, 0)
 	procAppendMenuW.Call(hMenu, MF_STRING, menuAbout, uintptr(unsafe.Pointer(sAbout)))
@@ -120,10 +130,14 @@ func showTrayMenu(hwnd uintptr) {
 	case menuToggleEnabled:
 		globalSwitcher.ToggleEnabled()
 		updateTrayIcon(hwnd)
+	case menuToggleAutoCorrect:
+		globalSwitcher.ToggleAutoCorrect()
 	case menuToggleAutostart:
 		setAutostart(!isAutostartEnabled())
 	case menuOpenConfig:
 		openSettingsWindow()
+	case menuReloadDicts:
+		globalSwitcher.ReloadDictionaries()
 	case menuCheckUpdate:
 		go checkUpdateInteractive(hwnd)
 	case menuAbout:
@@ -171,10 +185,10 @@ func showAboutDialog(hwnd uintptr) {
 			"• Исправлено опечаток/регистра: %d\n\n"+
 			"Возможности:\n"+
 			"• Умное переключение раскладки (словари ~100 000 слов + N-gram модель + user_dict.txt).\n"+
-			"• Автоисправление опечаток и регистра (ПРивет → Привет, пРИВЕТ → Привет, привте → привет).\n"+
-			"• Клавиша Pause/Break — ручной перевод слова или откат с добавлением в исключения.\n"+
-			"• Автопауза в полноэкранных приложениях и играх (Game Mode).\n"+
-			"• OTA-обновления с поддержкой Beta-канала.\n\n"+
+			"• Автоисправление: дефисы (какойто → какой-то, помоему → по-моему), апострофы (dont → don't), регистр (ПРивет → Привет, пРИВЕТ → Привет) и опечатки (привте/приивет → привет).\n"+
+			"• Pause/Break — перевод слова или откат с добавлением в исключения.\n"+
+			"• Shift + Pause/Break — перевод выделенного текста/фразы целиком.\n"+
+			"• Автопауза в полноэкранных играх (Game Mode) и OTA-обновления (Stable / Beta).\n\n"+
 			"Файл настроек:\n%s\n"+
 			"Пользовательский словарь:\n%s\n"+
 			"Правила автоисправления:\n%s",

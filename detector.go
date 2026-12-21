@@ -13,6 +13,7 @@ import (
 	"runtime/debug"
 	"slices"
 	"strings"
+	"sync"
 	"unicode"
 )
 
@@ -36,6 +37,7 @@ type ngramModel struct {
 }
 
 type Detector struct {
+	mu         sync.RWMutex
 	enWords    []wordEntry
 	ruWords    []wordEntry
 	enPrefixes []uint64
@@ -90,6 +92,15 @@ func NewDetector() (*Detector, error) {
 	}, nil
 }
 
+func (d *Detector) IsUserWord(lang Lang, word string) bool {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	if lang == LangEN {
+		return d.userEN[word]
+	}
+	return d.userRU[word]
+}
+
 func (d *Detector) LoadUserDict(path string) error {
 	f, err := os.Open(path)
 	if err != nil {
@@ -102,10 +113,33 @@ func (d *Detector) LoadUserDict(path string) error {
 	return d.LoadUserDictFromReader(f)
 }
 
+func (d *Detector) ReloadUserDict(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			d.mu.Lock()
+			d.userEN = make(map[string]bool)
+			d.userRU = make(map[string]bool)
+			d.mu.Unlock()
+			return nil
+		}
+		return err
+	}
+	defer f.Close()
+
+	d.mu.Lock()
+	d.userEN = make(map[string]bool)
+	d.userRU = make(map[string]bool)
+	d.mu.Unlock()
+	return d.LoadUserDictFromReader(f)
+}
+
 func (d *Detector) LoadUserDictFromReader(r io.Reader) error {
 	scanner := bufio.NewScanner(r)
 	addedEN := false
 	addedRU := false
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "//") {

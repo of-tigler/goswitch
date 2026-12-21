@@ -6,65 +6,179 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"unicode"
 )
 
 type AutoCorrector struct {
+	mu        sync.RWMutex
 	detector  *Detector
 	rulesEN   map[string]string
 	rulesRU   map[string]string
 	userRules map[string]string
 }
 
+// Pronouns/adverbs that take mandatory hyphens with -то, -либо, -нибудь
+var ruHyphenParticleStems = map[string]bool{
+	"кто": true, "кого": true, "кому": true, "кем": true, "ком": true,
+	"что": true, "чего": true, "чему": true, "чем": true,
+	"где": true, "куда": true, "откуда": true, "когда": true,
+	"как": true, "почему": true, "зачем": true,
+	"какой": true, "какая": true, "какое": true, "какие": true,
+	"какого": true, "какому": true, "каким": true, "каком": true,
+	"какую": true, "каких": true, "какими": true,
+	"чей": true, "чья": true, "чье": true, "чьё": true, "чьи": true,
+	"чьего": true, "чьему": true, "чьим": true, "чьем": true, "чьём": true,
+	"чью": true, "чьих": true, "чьими": true,
+	"сколько": true, "скольких": true, "скольким": true, "сколькими": true,
+}
+
+// Stems that take mandatory hyphen after "кое-"
+var ruKoeStems = map[string]bool{
+	"как": true, "где": true, "куда": true, "откуда": true, "когда": true,
+	"кто": true, "кого": true, "кому": true, "кем": true, "ком": true,
+	"что": true, "чего": true, "чему": true, "чем": true,
+	"какой": true, "какая": true, "какое": true, "какие": true,
+	"какого": true, "какому": true, "каким": true, "каком": true,
+	"какую": true, "каких": true, "какими": true,
+}
+
 var defaultTypoRulesRU = map[string]string{
-	"привте":     "привет",
-	"просот":     "просто",
-	"чотбы":      "чтобы",
-	"сейачс":     "сейчас",
-	"потмоу":     "потому",
-	"сегдоня":    "сегодня",
-	"спаисбо":    "спасибо",
-	"хооршо":     "хорошо",
-	"коенчно":    "конечно",
-	"толкьо":     "только",
-	"монжо":      "можно",
-	"нунжо":      "нужно",
-	"буедт":      "будет",
-	"очнеь":      "очень",
-	"болшье":     "больше",
-	"чеолвек":    "человек",
-	"сдеалть":    "сделать",
-	"пожлауйста": "пожалуйста",
-	"здравсвуйте": "здравствуйте",
-	"кстаит":     "кстати",
-	"понятнo":    "понятно",
+	// Frequent Russian hyphenated adverbs / prepositions / particles
+	"помоему":       "по-моему",
+	"потвоему":      "по-твоему",
+	"понашему":      "по-нашему",
+	"повашему":      "по-вашему",
+	"посвоему":      "по-своему",
+	"попрежнему":    "по-прежнему",
+	"поновому":      "по-новому",
+	"постарому":     "по-старому",
+	"поразному":     "по-разному",
+	"порусски":      "по-русски",
+	"поанглийски":   "по-английски",
+	"понемецки":     "по-немецки",
+	"пофранцузски":  "по-французски",
+	"похорошему":    "по-хорошему",
+	"поплохому":     "по-плохому",
+	"подоброму":     "по-доброму",
+	"почеловечески": "по-человечески",
+	"понастоящему":  "по-настоящему",
+	"повидимому":    "по-видимому",
+	"вопервых":      "во-первых",
+	"вовторых":      "во-вторых",
+	"втретьих":      "в-третьих",
+	"вчетвертых":    "в-четвертых",
+	"вчетвёртых":    "в-четвёртых",
+	"впятых":        "в-пятых",
+	"всетаки":       "всё-таки",
+	"всётаки":       "всё-таки",
+	"изза":          "из-за",
+	"изпод":         "из-под",
+	"чутьчуть":      "чуть-чуть",
+	"елееле":        "еле-еле",
+	"давнымдавно":   "давным-давно",
+	"малопомалу":    "мало-помалу",
+	"точьвточь":     "точь-в-точь",
+
+	// Frequent Russian keyboard typos & common spelling mistakes
+	"привте":       "привет",
+	"просот":       "просто",
+	"чотбы":        "чтобы",
+	"сейачс":       "сейчас",
+	"потмоу":       "потому",
+	"сегдоня":      "сегодня",
+	"спаисбо":      "спасибо",
+	"хооршо":       "хорошо",
+	"коенчно":      "конечно",
+	"толкьо":       "только",
+	"монжо":        "можно",
+	"нунжо":        "нужно",
+	"буедт":        "будет",
+	"очнеь":        "очень",
+	"болшье":       "больше",
+	"чеолвек":      "человек",
+	"сдеалть":      "сделать",
+	"пожлауйста":   "пожалуйста",
+	"пожалуста":    "пожалуйста",
+	"здравсвуйте":  "здравствуйте",
+	"здраствуйте":  "здравствуйте",
+	"кстаит":       "кстати",
+	"следущий":     "следующий",
+	"извените":     "извините",
+	"будующее":     "будущее",
+	"черезчур":     "чересчур",
+	"девченка":     "девчонка",
+	"програмист":   "программист",
+	"коментарий":   "комментарий",
+	"оффициальный": "официальный",
+	"акаунт":       "аккаунт",
+	"подержка":     "поддержка",
+	"приложеине":   "приложение",
+	"обновлеине":   "обновление",
+	"настройик":    "настройки",
+	"сообщние":     "сообщение",
+	"количесво":    "количество",
 }
 
 var defaultTypoRulesEN = map[string]string{
-	"teh":        "the",
-	"hte":        "the",
-	"adn":        "and",
-	"taht":       "that",
-	"wiht":       "with",
-	"waht":       "what",
-	"tihs":       "this",
-	"thier":      "their",
-	"recieve":    "receive",
-	"becuase":    "because",
-	"definately": "definitely",
-	"seperate":   "separate",
-	"occured":    "occurred",
-	"untill":     "until",
-	"wich":       "which",
-	"accomodate": "accommodate",
-	"enviroment": "environment",
-	"goverment":  "government",
+	// Unambiguous English apostrophe contractions
+	"dont":     "don't",
+	"doesnt":   "doesn't",
+	"didnt":    "didn't",
+	"isnt":     "isn't",
+	"arent":    "aren't",
+	"wasnt":    "wasn't",
+	"werent":   "weren't",
+	"havent":   "haven't",
+	"hasnt":    "hasn't",
+	"hadnt":    "hadn't",
+	"wouldnt":  "wouldn't",
+	"couldnt":  "couldn't",
+	"shouldnt": "shouldn't",
+	"youre":    "you're",
+	"youve":    "you've",
+	"youll":    "you'll",
+	"youd":     "you'd",
+	"theyre":   "they're",
+	"theyve":   "they've",
+	"theyll":   "they'll",
+	"theyd":    "they'd",
+	"weve":     "we've",
+	"thats":    "that's",
+	"whats":    "what's",
+	"wheres":   "where's",
+	"heres":    "here's",
+	"theres":   "there's",
+	"couldve":  "could've",
+	"wouldve":  "would've",
+	"shouldve": "should've",
+	"ive":      "I've",
+
+	// Frequent English typos
+	"teh":         "the",
+	"hte":         "the",
+	"adn":         "and",
+	"taht":        "that",
+	"wiht":        "with",
+	"waht":        "what",
+	"tihs":        "this",
+	"thier":       "their",
+	"recieve":     "receive",
+	"becuase":     "because",
+	"definately":  "definitely",
+	"seperate":    "separate",
+	"occured":     "occurred",
+	"untill":      "until",
+	"wich":        "which",
+	"accomodate":  "accommodate",
+	"enviroment":  "environment",
+	"goverment":   "government",
 	"independant": "independent",
-	"managment":  "management",
-	"neccessary": "necessary",
-	"recomend":   "recommend",
-	"sucessful":  "successful",
-	"tommorow":   "tomorrow",
+	"managment":   "management",
+	"neccessary":  "necessary",
+	"recomend":    "recommend",
+	"sucessful":   "successful",
+	"tommorow":    "tomorrow",
 }
 
 func getAutoCorrectPath() string {
@@ -84,6 +198,7 @@ func ensureDefaultAutoCorrectFile(path string) {
 		"# Строки, начинающиеся с # или //, игнорируются.\n" +
 		"# Примеры:\n" +
 		"# привте -> привет\n" +
+		"# какойто -> какой-то\n" +
 		"# teh -> the\n"
 	_ = os.WriteFile(path, []byte(template), 0644)
 }
@@ -109,7 +224,28 @@ func (ac *AutoCorrector) LoadUserRules(path string) error {
 	return ac.LoadUserRulesFromReader(f)
 }
 
-func (ac *AutoCorrector) LoadUserRulesFromReader(r io.Reader) error {
+func (ac *AutoCorrector) ReloadUserRules(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			ac.mu.Lock()
+			ac.userRules = make(map[string]string)
+			ac.mu.Unlock()
+			return nil
+		}
+		return err
+	}
+	defer f.Close()
+
+	parsed := parseUserRules(f)
+	ac.mu.Lock()
+	ac.userRules = parsed
+	ac.mu.Unlock()
+	return nil
+}
+
+func parseUserRules(r io.Reader) map[string]string {
+	rules := make(map[string]string)
 	scanner := bufio.NewScanner(r)
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
@@ -125,14 +261,44 @@ func (ac *AutoCorrector) LoadUserRulesFromReader(r io.Reader) error {
 			right = strings.TrimSpace(line[idx+1:])
 		}
 		if left != "" && right != "" {
-			ac.userRules[strings.ToLower(left)] = right
+			rules[strings.ToLower(left)] = right
 		}
 	}
-	return scanner.Err()
+	return rules
+}
+
+func (ac *AutoCorrector) LoadUserRulesFromReader(r io.Reader) error {
+	parsed := parseUserRules(r)
+	ac.mu.Lock()
+	for k, v := range parsed {
+		ac.userRules[k] = v
+	}
+	ac.mu.Unlock()
+	return nil
+}
+
+// fixRussianHyphen inserts a missing hyphen for Russian particles (-то, -либо, -нибудь) and prefix (кое-).
+func fixRussianHyphen(lower string) (string, bool) {
+	for _, suf := range []string{"нибудь", "либо", "то"} {
+		if strings.HasSuffix(lower, suf) && len(lower) > len(suf) {
+			stem := lower[:len(lower)-len(suf)]
+			if ruHyphenParticleStems[stem] {
+				return stem + "-" + suf, true
+			}
+		}
+	}
+	if strings.HasPrefix(lower, "кое") && len(lower) > len("кое") {
+		stem := lower[len("кое"):]
+		if ruKoeStems[stem] {
+			return "кое-" + stem, true
+		}
+	}
+	return "", false
 }
 
 // Correct inspects a completed word (in curLang) and returns a corrected replacement if an
-// obvious case error (ПРивет -> Привет, пРИВЕТ -> Привет) or typo (привте -> привет) is detected.
+// obvious case error (ПРивет -> Привет, пРИВЕТ -> Привет), missing hyphen (какойто -> какой-то),
+// missing apostrophe (dont -> don't), or typo (привте -> привет, приивет -> привет) is detected.
 func (ac *AutoCorrector) Correct(keys []KeyPress, curLang Lang) (string, bool) {
 	if ac == nil || len(keys) < 3 {
 		return "", false
@@ -171,8 +337,11 @@ func (ac *AutoCorrector) Correct(keys []KeyPress, curLang Lang) (string, bool) {
 	coreLower := strings.ToLower(coreStr)
 
 	// 1. User-defined explicit autocorrect rules (highest priority)
-	if repl, ok := ac.userRules[coreLower]; ok {
-		fixed := matchCase(coreStr, repl)
+	ac.mu.RLock()
+	userRepl, hasUserRepl := ac.userRules[coreLower]
+	ac.mu.RUnlock()
+	if hasUserRepl {
+		fixed := matchCase(coreStr, userRepl)
 		if fixed != coreStr {
 			return prefixStr + fixed + suffixStr, true
 		}
@@ -185,22 +354,30 @@ func (ac *AutoCorrector) Correct(keys []KeyPress, curLang Lang) (string, bool) {
 		return prefixStr + fixedCase + suffixStr, true
 	}
 
-	// Skip ALL-CAPS abbreviations for typo correction
+	// Skip ALL-CAPS abbreviations for typo/hyphen correction
 	if isAllUpper(coreStr) {
 		return "", false
 	}
 
-	// Never autocorrect words in user dictionary or known dictionary words
+	// Respect user_dict.txt words (never autocorrect explicitly protected user words)
 	if ac.detector != nil {
-		if curLang == LangEN && (ac.detector.userEN[coreLower] || ac.detector.hasWord(LangEN, coreLower)) {
+		if curLang == LangEN && ac.detector.IsUserWord(LangEN, coreLower) {
 			return "", false
 		}
-		if curLang == LangRU && (ac.detector.userRU[coreLower] || ac.detector.hasWord(LangRU, coreLower)) {
+		if curLang == LangRU && ac.detector.IsUserWord(LangRU, coreLower) {
 			return "", false
 		}
 	}
 
-	// 3. Built-in high-confidence typo rules
+	// 3. Russian hyphenated particles/prefixes (-то, -либо, -нибудь, кое-)
+	if curLang == LangRU {
+		if repl, ok := fixRussianHyphen(coreLower); ok {
+			return prefixStr + matchCase(coreStr, repl) + suffixStr, true
+		}
+	}
+
+	// 4. Built-in high-confidence typo, hyphen, and apostrophe rules
+	//    (checked before dictionary skip because subtitle dicts contain "dont", "здраствуйте", etc.)
 	if curLang == LangRU {
 		if repl, ok := ac.rulesRU[coreLower]; ok {
 			return prefixStr + matchCase(coreStr, repl) + suffixStr, true
@@ -211,9 +388,21 @@ func (ac *AutoCorrector) Correct(keys []KeyPress, curLang Lang) (string, bool) {
 		}
 	}
 
-	// 4. Unambiguous adjacent-letter transposition (Damerau-Levenshtein swap, len >= 4)
+	// Never run heuristic edits on known dictionary words
+	if ac.detector != nil && ac.detector.hasWord(curLang, coreLower) {
+		return "", false
+	}
+
+	// 5. Unambiguous adjacent-letter transposition (Damerau-Levenshtein swap, len >= 4)
 	if ac.detector != nil && len(coreRunes) >= 4 {
 		if repl, ok := ac.findUnambiguousTransposition(coreLower, curLang); ok {
+			return prefixStr + matchCase(coreStr, repl) + suffixStr, true
+		}
+	}
+
+	// 6. Unambiguous accidental doubled/tripled letter (e.g. "приивет" -> "привет", "helllo" -> "hello", len >= 5)
+	if ac.detector != nil && len(coreRunes) >= 5 {
+		if repl, ok := ac.findExtraLetterFix(coreLower, curLang); ok {
 			return prefixStr + matchCase(coreStr, repl) + suffixStr, true
 		}
 	}
@@ -237,7 +426,6 @@ func (ac *AutoCorrector) fixCaseError(runes []rune, lower string, curLang Lang) 
 			}
 		}
 		if allRestLower {
-			// For 3-letter words (like "IDs", "PRs", "MHz"), require known dict word and not ending with 's' in EN
 			if n == 3 {
 				if curLang == LangEN && (runes[2] == 's' || lower == "mhz" || lower == "ghz" || lower == "khz") {
 					return "", false
@@ -321,6 +509,46 @@ func (ac *AutoCorrector) findUnambiguousTransposition(lower string, lang Lang) (
 		return bestWord, true
 	}
 	if matchCount > 1 && bestRank <= 3000 && bestRank*10 <= secondRank {
+		return bestWord, true
+	}
+	return "", false
+}
+
+func (ac *AutoCorrector) findExtraLetterFix(lower string, lang Lang) (string, bool) {
+	runes := []rune(lower)
+	n := len(runes)
+	if n < 5 || n > 24 {
+		return "", false
+	}
+
+	const maxRank = 10000
+	var bestWord string
+	var bestRank uint32 = maxRank + 1
+	matchCount := 0
+	seen := make(map[string]bool)
+
+	buf := make([]rune, n-1)
+	for i := 0; i < n-1; i++ {
+		if runes[i] != runes[i+1] {
+			continue
+		}
+		copy(buf[:i], runes[:i])
+		copy(buf[i:], runes[i+1:])
+		cand := string(buf)
+		if seen[cand] {
+			continue
+		}
+		seen[cand] = true
+		if rank, ok := ac.detector.wordRank(lang, cand); ok && rank <= maxRank {
+			matchCount++
+			if rank < bestRank {
+				bestRank = rank
+				bestWord = cand
+			}
+		}
+	}
+
+	if matchCount == 1 {
 		return bestWord, true
 	}
 	return "", false

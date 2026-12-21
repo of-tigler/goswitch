@@ -89,6 +89,7 @@ func settingsWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 				IgnoredWords:      ignored,
 			}
 			globalSwitcher.UpdateConfig(cfg)
+			globalSwitcher.ReloadDictionaries()
 			setAutostart(autostart)
 			updateTrayIcon(mainHWND)
 			procDestroyWindow.Call(hwnd)

@@ -177,6 +177,11 @@ var (
 	procIsDialogMessageW      = user32.NewProc("IsDialogMessageW")
 	procGetSysColorBrush      = user32.NewProc("GetSysColorBrush")
 	procGetWindowLongW        = user32.NewProc("GetWindowLongW")
+	procOpenClipboard         = user32.NewProc("OpenClipboard")
+	procCloseClipboard        = user32.NewProc("CloseClipboard")
+	procEmptyClipboard        = user32.NewProc("EmptyClipboard")
+	procGetClipboardData      = user32.NewProc("GetClipboardData")
+	procSetClipboardData      = user32.NewProc("SetClipboardData")
 
 	procGetStockObject = gdi32.NewProc("GetStockObject")
 
@@ -184,6 +189,10 @@ var (
 	procOpenProcess                = kernel32.NewProc("OpenProcess")
 	procCloseHandle                = kernel32.NewProc("CloseHandle")
 	procQueryFullProcessImageNameW = kernel32.NewProc("QueryFullProcessImageNameW")
+	procGlobalAlloc                = kernel32.NewProc("GlobalAlloc")
+	procGlobalLock                 = kernel32.NewProc("GlobalLock")
+	procGlobalUnlock               = kernel32.NewProc("GlobalUnlock")
+	procGlobalFree                 = kernel32.NewProc("GlobalFree")
 
 	procShellNotifyIconW             = shell32.NewProc("Shell_NotifyIconW")
 	procSHQueryUserNotificationState = shell32.NewProc("SHQueryUserNotificationState")
@@ -593,4 +602,83 @@ func setWindowText(hwnd uintptr, s string) {
 		return
 	}
 	procSendMessageW.Call(hwnd, WM_SETTEXT, 0, uintptr(unsafe.Pointer(ptr)))
+}
+
+const (
+	CF_UNICODETEXT = 13
+	GMEM_MOVEABLE  = 0x0002
+)
+
+func getClipboardText() (string, bool) {
+	ok, _, _ := procOpenClipboard.Call(0)
+	if ok == 0 {
+		return "", false
+	}
+	defer procCloseClipboard.Call()
+
+	hData, _, _ := procGetClipboardData.Call(CF_UNICODETEXT)
+	if hData == 0 {
+		return "", false
+	}
+	ptr, _, _ := procGlobalLock.Call(hData)
+	if ptr == 0 {
+		return "", false
+	}
+	defer procGlobalUnlock.Call(hData)
+
+	// Scan for NUL terminator (cap at 1M UTF-16 code units for safety)
+	const maxUnits = 1 << 20
+	slice := unsafe.Slice((*uint16)(unsafe.Pointer(ptr)), maxUnits)
+	n := 0
+	for n < maxUnits && slice[n] != 0 {
+		n++
+	}
+	return syscall.UTF16ToString(slice[:n]), true
+}
+
+func setClipboardText(s string) bool {
+	units, err := syscall.UTF16FromString(s)
+	if err != nil {
+		return false
+	}
+	sizeBytes := uintptr(len(units) * 2)
+	hMem, _, _ := procGlobalAlloc.Call(GMEM_MOVEABLE, sizeBytes)
+	if hMem == 0 {
+		return false
+	}
+	ptr, _, _ := procGlobalLock.Call(hMem)
+	if ptr == 0 {
+		procGlobalFree.Call(hMem)
+		return false
+	}
+	dst := unsafe.Slice((*uint16)(unsafe.Pointer(ptr)), len(units))
+	copy(dst, units)
+	procGlobalUnlock.Call(hMem)
+
+	ok, _, _ := procOpenClipboard.Call(0)
+	if ok == 0 {
+		procGlobalFree.Call(hMem)
+		return false
+	}
+	defer procCloseClipboard.Call()
+	procEmptyClipboard.Call()
+	res, _, _ := procSetClipboardData.Call(CF_UNICODETEXT, hMem)
+	if res == 0 {
+		procGlobalFree.Call(hMem)
+		return false
+	}
+	return true
+}
+
+// sendCtrlKey releases Shift if held (e.g. during Shift+Pause) and sends Ctrl+<vk>.
+func sendCtrlKey(vk uint16) {
+	inputs := []INPUT{
+		{Type: INPUT_KEYBOARD, Ki: KEYBDINPUT{WVk: VK_LSHIFT, DwFlags: KEYEVENTF_KEYUP, DwExtraInfo: MAGIC_EXTRA_INFO}},
+		{Type: INPUT_KEYBOARD, Ki: KEYBDINPUT{WVk: VK_RSHIFT, DwFlags: KEYEVENTF_KEYUP, DwExtraInfo: MAGIC_EXTRA_INFO}},
+		{Type: INPUT_KEYBOARD, Ki: KEYBDINPUT{WVk: VK_CONTROL, DwExtraInfo: MAGIC_EXTRA_INFO}},
+		{Type: INPUT_KEYBOARD, Ki: KEYBDINPUT{WVk: vk, DwExtraInfo: MAGIC_EXTRA_INFO}},
+		{Type: INPUT_KEYBOARD, Ki: KEYBDINPUT{WVk: vk, DwFlags: KEYEVENTF_KEYUP, DwExtraInfo: MAGIC_EXTRA_INFO}},
+		{Type: INPUT_KEYBOARD, Ki: KEYBDINPUT{WVk: VK_CONTROL, DwFlags: KEYEVENTF_KEYUP, DwExtraInfo: MAGIC_EXTRA_INFO}},
+	}
+	procSendInput.Call(uintptr(len(inputs)), uintptr(unsafe.Pointer(&inputs[0])), unsafe.Sizeof(inputs[0]))
 }
