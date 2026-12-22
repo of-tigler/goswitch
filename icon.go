@@ -10,24 +10,72 @@ import (
 
 var procCreateIconFromResourceEx = user32.NewProc("CreateIconFromResourceEx")
 
-// buildTrayIcon creates a 32x32 native HICON in memory using PNG-encoded RGBA image.
-// active=true -> blue badge with white "GS"; active=false -> gray badge.
-func buildTrayIcon(active bool) uintptr {
+var pixelGlyphs = map[rune][]string{
+	'G': {
+		" ### ",
+		"#   #",
+		"#    ",
+		"# ###",
+		"#   #",
+		"#   #",
+		" ### ",
+	},
+	'S': {
+		" ### ",
+		"#   #",
+		"#    ",
+		" ### ",
+		"    #",
+		"#   #",
+		" ### ",
+	},
+	'E': {
+		"#####",
+		"#    ",
+		"#    ",
+		"#### ",
+		"#    ",
+		"#    ",
+		"#####",
+	},
+	'N': {
+		"#   #",
+		"##  #",
+		"# # #",
+		"# # #",
+		"#  ##",
+		"#   #",
+		"#   #",
+	},
+	'R': {
+		"#### ",
+		"#   #",
+		"#   #",
+		"#### ",
+		"# #  ",
+		"#  # ",
+		"#   #",
+	},
+	'U': {
+		"#   #",
+		"#   #",
+		"#   #",
+		"#   #",
+		"#   #",
+		"#   #",
+		" ### ",
+	},
+}
+
+// buildBadgeIcon creates a 32x32 native HICON in memory with two 5x7 pixel-art letters.
+func buildBadgeIcon(leftCh, rightCh rune, bg, border color.NRGBA) uintptr {
 	const size = 32
 	img := image.NewNRGBA(image.Rect(0, 0, size, size))
-
-	bg := color.NRGBA{R: 37, G: 99, B: 235, A: 255} // Blue #2563EB
-	border := color.NRGBA{R: 29, G: 78, B: 216, A: 255}
-	if !active {
-		bg = color.NRGBA{R: 107, G: 114, B: 128, A: 255} // Gray #6B7280
-		border = color.NRGBA{R: 75, G: 85, B: 99, A: 255}
-	}
 	fg := color.NRGBA{R: 255, G: 255, B: 255, A: 255}
 
 	// Draw rounded square
 	for y := 0; y < size; y++ {
 		for x := 0; x < size; x++ {
-			// Cut 3px corners for rounded look
 			dx := minInt(x, size-1-x)
 			dy := minInt(y, size-1-y)
 			if dx+dy < 4 {
@@ -41,28 +89,12 @@ func buildTrayIcon(active bool) uintptr {
 		}
 	}
 
-	// Draw crisp 5x7 pixel-art letters "G" and "S" scaled 2x (each 10x14)
-	glyphG := []string{
-		" ### ",
-		"#   #",
-		"#    ",
-		"# ###",
-		"#   #",
-		"#   #",
-		" ### ",
+	if g1, ok := pixelGlyphs[leftCh]; ok {
+		drawGlyph(img, g1, 4, 9, 2, fg)
 	}
-	glyphS := []string{
-		" ### ",
-		"#   #",
-		"#    ",
-		" ### ",
-		"    #",
-		"#   #",
-		" ### ",
+	if g2, ok := pixelGlyphs[rightCh]; ok {
+		drawGlyph(img, g2, 18, 9, 2, fg)
 	}
-
-	drawGlyph(img, glyphG, 4, 9, 2, fg)
-	drawGlyph(img, glyphS, 18, 9, 2, fg)
 
 	var buf bytes.Buffer
 	if err := png.Encode(&buf, img); err != nil {
@@ -79,6 +111,34 @@ func buildTrayIcon(active bool) uintptr {
 		0,
 	)
 	return hIcon
+}
+
+// buildTrayIcon creates a 32x32 native HICON for the given layout and active state.
+// active=false -> gray "GS"; LangEN -> blue "EN"; LangRU -> red "RU"; unknown -> blue "GS".
+func buildTrayIcon(lang Lang, active bool) uintptr {
+	if !active {
+		return buildBadgeIcon('G', 'S',
+			color.NRGBA{R: 107, G: 114, B: 128, A: 255}, // Gray #6B7280
+			color.NRGBA{R: 75, G: 85, B: 99, A: 255},
+		)
+	}
+	switch lang {
+	case LangEN:
+		return buildBadgeIcon('E', 'N',
+			color.NRGBA{R: 37, G: 99, B: 235, A: 255}, // Blue #2563EB
+			color.NRGBA{R: 29, G: 78, B: 216, A: 255},
+		)
+	case LangRU:
+		return buildBadgeIcon('R', 'U',
+			color.NRGBA{R: 220, G: 38, B: 38, A: 255}, // Red #DC2626
+			color.NRGBA{R: 185, G: 28, B: 28, A: 255},
+		)
+	default:
+		return buildBadgeIcon('G', 'S',
+			color.NRGBA{R: 37, G: 99, B: 235, A: 255},
+			color.NRGBA{R: 29, G: 78, B: 216, A: 255},
+		)
+	}
 }
 
 func drawGlyph(img *image.NRGBA, rows []string, ox, oy, scale int, col color.NRGBA) {

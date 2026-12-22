@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 	"unicode"
 )
 
@@ -16,6 +17,7 @@ type AutoCorrector struct {
 	rulesEN   map[string]string
 	rulesRU   map[string]string
 	userRules map[string]string
+	nowFunc   func() time.Time
 }
 
 // Pronouns/adverbs that take mandatory hyphens with -то, -либо, -нибудь
@@ -193,14 +195,25 @@ func ensureDefaultAutoCorrectFile(path string) {
 	if _, err := os.Stat(path); err == nil {
 		return
 	}
-	const template = "# Пользовательские правила автоисправления GoSwitch\n" +
-		"# Формат: опечатка -> исправление (или опечатка=исправление)\n" +
+	const template = "# Пользовательские правила автоисправления и сниппеты GoSwitch\n" +
+		"# Формат: триггер -> замена (или триггер=замена)\n" +
 		"# Строки, начинающиеся с # или //, игнорируются.\n" +
+		"# Поддерживаемые переменные в заменах: {date}, {isodate}, {time}, {datetime}\n" +
 		"# Примеры:\n" +
 		"# привте -> привет\n" +
 		"# какойто -> какой-то\n" +
-		"# teh -> the\n"
+		"# ;mail -> name@example.com\n" +
+		"# ;date -> {date}\n" +
+		"# ;sign -> С уважением, Иван\n"
 	_ = os.WriteFile(path, []byte(template), 0644)
+}
+
+var builtinSnippets = map[string]string{
+	";date":     "{date}",
+	";isodate":  "{isodate}",
+	";time":     "{time}",
+	";datetime": "{datetime}",
+	";now":      "{datetime}",
 }
 
 func NewAutoCorrector(det *Detector) *AutoCorrector {
@@ -209,7 +222,42 @@ func NewAutoCorrector(det *Detector) *AutoCorrector {
 		rulesEN:   defaultTypoRulesEN,
 		rulesRU:   defaultTypoRulesRU,
 		userRules: make(map[string]string),
+		nowFunc:   time.Now,
 	}
+}
+
+func (ac *AutoCorrector) expandPlaceholders(s string) string {
+	if !strings.ContainsRune(s, '{') {
+		return s
+	}
+	now := time.Now()
+	if ac != nil && ac.nowFunc != nil {
+		now = ac.nowFunc()
+	}
+	r := strings.NewReplacer(
+		"{date}", now.Format("02.01.2006"),
+		"{isodate}", now.Format("2006-01-02"),
+		"{time}", now.Format("15:04"),
+		"{datetime}", now.Format("02.01.2006 15:04"),
+	)
+	return r.Replace(s)
+}
+
+// HasSnippetOrUserRule returns true if raw matches a user rule or built-in snippet trigger,
+// so layout auto-switching will not hijack triggers like ";date" or ";mail".
+func (ac *AutoCorrector) HasSnippetOrUserRule(raw string) bool {
+	if ac == nil || raw == "" {
+		return false
+	}
+	low := strings.ToLower(raw)
+	ac.mu.RLock()
+	_, ok := ac.userRules[low]
+	ac.mu.RUnlock()
+	if ok {
+		return true
+	}
+	_, ok = builtinSnippets[low]
+	return ok
 }
 
 func (ac *AutoCorrector) LoadUserRules(path string) error {
@@ -297,14 +345,44 @@ func fixRussianHyphen(lower string) (string, bool) {
 }
 
 // Correct inspects a completed word (in curLang) and returns a corrected replacement if an
-// obvious case error (ПРивет -> Привет, пРИВЕТ -> Привет), missing hyphen (какойто -> какой-то),
-// missing apostrophe (dont -> don't), or typo (привте -> привет, приивет -> привет) is detected.
+// obvious case error (ПРивет -> Привет, пРИВЕТ -> Привет), snippet (;date -> 22.12.2026),
+// missing hyphen (какойто -> какой-то), missing apostrophe (dont -> don't),
+// or typo (привте -> привет, приивет -> привет) is detected.
 func (ac *AutoCorrector) Correct(keys []KeyPress, curLang Lang) (string, bool) {
-	if ac == nil || len(keys) < 3 {
+	if ac == nil || len(keys) < 2 {
 		return "", false
 	}
 
 	raw := wordToString(keys, curLang)
+	rawLower := strings.ToLower(raw)
+
+	// 0. Raw user snippet/rule triggers (supports symbols like ";mail", ";date", "/sig")
+	ac.mu.RLock()
+	rawUserRepl, hasRawUser := ac.userRules[rawLower]
+	ac.mu.RUnlock()
+	if hasRawUser {
+		expanded := ac.expandPlaceholders(rawUserRepl)
+		// Preserve case only for pure-letter triggers; snippets with symbols expand verbatim
+		if isPureLetters(raw) {
+			expanded = matchCase(raw, expanded)
+		}
+		if expanded != raw {
+			return expanded, true
+		}
+		return "", false
+	}
+	if builtinRepl, ok := builtinSnippets[rawLower]; ok {
+		expanded := ac.expandPlaceholders(builtinRepl)
+		if expanded != raw {
+			return expanded, true
+		}
+		return "", false
+	}
+
+	if len(keys) < 3 {
+		return "", false
+	}
+
 	if isCodeOrLiteralToken(keys, raw, curLang) {
 		return "", false
 	}
@@ -336,12 +414,12 @@ func (ac *AutoCorrector) Correct(keys []KeyPress, curLang Lang) (string, bool) {
 
 	coreLower := strings.ToLower(coreStr)
 
-	// 1. User-defined explicit autocorrect rules (highest priority)
+	// 1. User-defined explicit autocorrect rules on punctuation-trimmed word
 	ac.mu.RLock()
 	userRepl, hasUserRepl := ac.userRules[coreLower]
 	ac.mu.RUnlock()
 	if hasUserRepl {
-		fixed := matchCase(coreStr, userRepl)
+		fixed := matchCase(coreStr, ac.expandPlaceholders(userRepl))
 		if fixed != coreStr {
 			return prefixStr + fixed + suffixStr, true
 		}
@@ -568,4 +646,73 @@ func matchCase(orig, repl string) string {
 		return string(replRunes)
 	}
 	return repl
+}
+
+func isPureLetters(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if !unicode.IsLetter(r) {
+			return false
+		}
+	}
+	return true
+}
+
+// shouldExpectSentenceCap returns true if a completed word ends a sentence ('.', '!', '?')
+// and is not an abbreviation, ellipsis, version, or filename/URL.
+func shouldExpectSentenceCap(word string) bool {
+	runes := []rune(strings.TrimSpace(word))
+	n := len(runes)
+	if n < 3 {
+		return false
+	}
+	last := runes[n-1]
+	if last != '.' && last != '!' && last != '?' {
+		return false
+	}
+	// Ellipsis (".." / "...") or repeated punctuation ("?!") -> still ok for "?!" / "!!", skip ".."
+	if last == '.' && runes[n-2] == '.' {
+		return false
+	}
+	// Must have at least 2 letters before the punctuation (skips "г.", "д.", "т.", "v1.")
+	letterCount := 0
+	for i := 0; i < n-1; i++ {
+		r := runes[i]
+		if unicode.IsLetter(r) {
+			letterCount++
+		} else if r == '.' || r == '/' || r == '\\' || r == '@' || r == '_' {
+			// Skip abbreviations/filenames/URLs like "т.д.", "e.g.", "file.go", "user@mail."
+			return false
+		}
+	}
+	if letterCount < 2 {
+		return false
+	}
+	// Skip common 2-letter abbreviations ending with '.' (Mr., Dr., Ms., vs., ул., кв., ст., см.)
+	if last == '.' && letterCount == 2 {
+		return false
+	}
+	return true
+}
+
+// capitalizeFirstRune capitalizes the first rune of a word if it is a lowercase letter
+// and the word does not look like a code/URL/number token.
+func capitalizeFirstRune(word string) (string, bool) {
+	runes := []rune(word)
+	if len(runes) < 1 || !unicode.IsLower(runes[0]) {
+		return word, false
+	}
+	// Don't capitalize URLs, emails, paths, snake_case, or CamelCase
+	for i, r := range runes {
+		if r == '_' || r == '/' || r == '\\' || r == '@' || r == ':' || r == '=' || (r >= '0' && r <= '9') {
+			return word, false
+		}
+		if i > 0 && unicode.IsUpper(r) {
+			return word, false
+		}
+	}
+	runes[0] = unicode.ToUpper(runes[0])
+	return string(runes), true
 }

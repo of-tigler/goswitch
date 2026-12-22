@@ -1,5 +1,10 @@
 package main
 
+import (
+	"strings"
+	"unicode"
+)
+
 type Lang int
 
 const (
@@ -215,4 +220,48 @@ func ConvertStringLayout(s string) (string, Lang) {
 		}
 	}
 	return string(out), targetLang
+}
+
+// ToggleStringCase cycles text case: lowercase -> UPPERCASE -> Sentence case -> lowercase.
+func ToggleStringCase(s string) string {
+	hasLetter := false
+	allLower := true
+	allUpper := true
+	for _, r := range s {
+		if unicode.IsLetter(r) {
+			hasLetter = true
+			if !unicode.IsLower(r) {
+				allLower = false
+			}
+			if !unicode.IsUpper(r) {
+				allUpper = false
+			}
+		}
+	}
+	if !hasLetter {
+		return s
+	}
+	if allLower {
+		return strings.ToUpper(s)
+	}
+	if allUpper {
+		return toSentenceCase(s)
+	}
+	return strings.ToLower(s)
+}
+
+func toSentenceCase(s string) string {
+	runes := []rune(strings.ToLower(s))
+	capNext := true
+	for i, r := range runes {
+		if unicode.IsLetter(r) {
+			if capNext {
+				runes[i] = unicode.ToUpper(r)
+				capNext = false
+			}
+		} else if r == '.' || r == '!' || r == '?' || r == '\n' {
+			capNext = true
+		}
+	}
+	return string(runes)
 }

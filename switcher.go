@@ -14,6 +14,8 @@ type Config struct {
 	Enabled           bool     `json:"enabled"`
 	LiveSwitch        bool     `json:"live_switch"`
 	AutoCorrect       bool     `json:"auto_correct"`
+	AutoCapitalize    bool     `json:"auto_capitalize"`
+	SoundFeedback     bool     `json:"sound_feedback"`
 	PauseInFullscreen bool     `json:"pause_in_fullscreen"`
 	AutoUpdate        bool     `json:"auto_update"`
 	BetaChannel       bool     `json:"beta_channel"`
@@ -36,6 +38,8 @@ func loadConfig() Config {
 		Enabled:           true,
 		LiveSwitch:        true,
 		AutoCorrect:       true,
+		AutoCapitalize:    true,
+		SoundFeedback:     false,
 		PauseInFullscreen: true,
 		AutoUpdate:        true,
 		BetaChannel:       isPrereleaseVersion(AppVersion),
@@ -68,15 +72,16 @@ func saveConfig(cfg Config) {
 }
 
 type replaceTask struct {
-	hwnd             uintptr
-	eraseCount       int
-	targetLang       Lang
-	switchLayout     bool
-	convertSelection bool
-	text             string
-	trailingVK       uint16 // e.g., VK_SPACE, VK_RETURN, VK_TAB, or 0
-	countStat        bool
-	countCorrect     bool
+	hwnd                uintptr
+	eraseCount          int
+	targetLang          Lang
+	switchLayout        bool
+	convertSelection    bool
+	toggleCaseSelection bool
+	text                string
+	trailingVK          uint16 // e.g., VK_SPACE, VK_RETURN, VK_TAB, or 0
+	countStat           bool
+	countCorrect        bool
 }
 
 type Switcher struct {
@@ -87,6 +92,8 @@ type Switcher struct {
 	enabled           atomic.Bool
 	liveSwitch        atomic.Bool
 	autoCorrect       atomic.Bool
+	autoCapitalize    atomic.Bool
+	soundFeedback     atomic.Bool
 	pauseInFullscreen atomic.Bool
 	switchCount       atomic.Int64
 	correctCount      atomic.Int64
@@ -100,6 +107,7 @@ type Switcher struct {
 	lastAutoCorrected bool
 	lastOrigText      string
 	lastFixedText     string
+	expectSentenceCap bool
 	ignoredWords      map[string]bool
 	excludedSet       map[string]bool
 	tasks             chan replaceTask
@@ -145,6 +153,8 @@ func (s *Switcher) applyConfigLocked(cfg Config) {
 	s.enabled.Store(cfg.Enabled)
 	s.liveSwitch.Store(cfg.LiveSwitch)
 	s.autoCorrect.Store(cfg.AutoCorrect)
+	s.autoCapitalize.Store(cfg.AutoCapitalize)
+	s.soundFeedback.Store(cfg.SoundFeedback)
 	s.pauseInFullscreen.Store(cfg.PauseInFullscreen)
 }
 
@@ -211,7 +221,7 @@ func (s *Switcher) ReloadDictionaries() {
 
 func (s *Switcher) worker() {
 	for t := range s.tasks {
-		if t.convertSelection {
+		if t.convertSelection || t.toggleCaseSelection {
 			prevClip, hadPrev := getClipboardText()
 			const sentinel = "\x00__GS_EMPTY__\x00"
 			setClipboardText(sentinel)
@@ -220,15 +230,35 @@ func (s *Switcher) worker() {
 
 			selected, ok := getClipboardText()
 			if ok && selected != "" && selected != sentinel {
-				converted, targetLang := ConvertStringLayout(selected)
+				var converted string
+				var targetLang Lang
+				if t.convertSelection {
+					converted, targetLang = ConvertStringLayout(selected)
+				} else {
+					converted = ToggleStringCase(selected)
+				}
 				if converted != selected {
 					setClipboardText(converted)
-					switchWindowLayout(t.hwnd, targetLang)
-					time.Sleep(15 * time.Millisecond)
+					if t.convertSelection && targetLang != LangUnknown {
+						switchWindowLayout(t.hwnd, targetLang)
+						time.Sleep(15 * time.Millisecond)
+					}
 					sendCtrlKey('V')
 					time.Sleep(90 * time.Millisecond)
 					if t.countStat {
 						s.switchCount.Add(1)
+						if s.soundFeedback.Load() {
+							playFeedbackSound(true)
+						}
+						if s.onSwitch != nil {
+							s.onSwitch()
+						}
+					}
+					if t.countCorrect {
+						s.correctCount.Add(1)
+						if s.soundFeedback.Load() {
+							playFeedbackSound(false)
+						}
 						if s.onSwitch != nil {
 							s.onSwitch()
 						}
@@ -276,12 +306,18 @@ func (s *Switcher) worker() {
 
 		if t.countStat {
 			s.switchCount.Add(1)
+			if s.soundFeedback.Load() {
+				playFeedbackSound(true)
+			}
 			if s.onSwitch != nil {
 				s.onSwitch()
 			}
 		}
 		if t.countCorrect {
 			s.correctCount.Add(1)
+			if s.soundFeedback.Load() {
+				playFeedbackSound(false)
+			}
 			if s.onSwitch != nil {
 				s.onSwitch()
 			}
@@ -295,6 +331,7 @@ func (s *Switcher) ClearBuffer() {
 	s.buffer = s.buffer[:0]
 	s.lastSwitched = false
 	s.lastAutoCorrected = false
+	s.expectSentenceCap = false
 }
 
 func (s *Switcher) addIgnoredWordLocked(w string) {
@@ -329,11 +366,29 @@ func (s *Switcher) HandleKey(vk uint32) bool {
 		return false
 	}
 
-	// If Ctrl, Alt, or Win is held down, clear buffer (shortcut)
 	ctrl := isKeyDown(VK_CONTROL) || isKeyDown(VK_LCONTROL) || isKeyDown(VK_RCONTROL)
 	alt := isKeyDown(VK_MENU) || isKeyDown(VK_LMENU) || isKeyDown(VK_RMENU)
 	win := isKeyDown(VK_LWIN) || isKeyDown(VK_RWIN)
 
+	// Alt + Pause/Break: cycle case of selected text (lower -> UPPER -> Sentence)
+	if vk == VK_PAUSE && alt && !ctrl && !win {
+		hwnd, _ := getForegroundLang()
+		if hwnd != 0 {
+			procName := getForegroundProcessName(hwnd)
+			if !s.excludedSet[procName] && !(s.pauseInFullscreen.Load() && isFullscreenWindow(hwnd)) {
+				s.ClearBuffer()
+				s.tasks <- replaceTask{
+					hwnd:                hwnd,
+					toggleCaseSelection: true,
+					countCorrect:        true,
+				}
+				return true
+			}
+		}
+		return false
+	}
+
+	// If Ctrl, Alt, or Win is held down, clear buffer (shortcut)
 	if ctrl || alt || win {
 		s.ClearBuffer()
 		return false
@@ -365,6 +420,7 @@ func (s *Switcher) HandleKey(vk uint32) bool {
 		s.lastSwitched = false
 		s.lastAutoCorrected = false
 		s.lastTrailingVK = 0
+		s.expectSentenceCap = false
 		s.lastHWND = hwnd
 	}
 
@@ -376,6 +432,7 @@ func (s *Switcher) HandleKey(vk uint32) bool {
 			s.buffer = s.buffer[:0]
 			s.lastSwitched = false
 			s.lastAutoCorrected = false
+			s.expectSentenceCap = false
 			s.tasks <- replaceTask{
 				hwnd:             hwnd,
 				convertSelection: true,
@@ -461,18 +518,58 @@ func (s *Switcher) HandleKey(vk uint32) bool {
 	if vk == VK_BACK {
 		if len(s.buffer) > 0 {
 			s.buffer = s.buffer[:len(s.buffer)-1]
+		} else {
+			s.expectSentenceCap = false
 		}
 		return false
 	}
 
 	// Word delimiters: Space, Enter, Tab
 	if vk == VK_SPACE || vk == VK_RETURN || vk == VK_TAB {
-		if len(s.buffer) >= 2 {
+		wantCap := s.autoCapitalize.Load() && s.expectSentenceCap
+		s.expectSentenceCap = false
+
+		if len(s.buffer) >= 1 {
 			curWord := wordToString(s.buffer, curLang)
-			if !s.isIgnoredLocked(curWord) {
+			ignored := s.isIgnoredLocked(curWord)
+
+			if !ignored && len(s.buffer) >= 2 {
+				// 0. Priority: explicit user snippets / built-in snippets (e.g. ";date", ";mail")
+				if s.autoCorrect.Load() && s.corrector != nil && s.corrector.HasSnippetOrUserRule(curWord) {
+					if fixedText, ok := s.corrector.Correct(s.buffer, curLang); ok && fixedText != curWord {
+						n := len(s.buffer)
+						s.lastWord = append([]KeyPress(nil), s.buffer...)
+						s.lastWordLang = curLang
+						s.lastSwitched = false
+						s.lastAutoCorrected = true
+						s.lastOrigText = curWord
+						s.lastFixedText = fixedText
+						s.lastTrailingVK = uint16(vk)
+						s.buffer = s.buffer[:0]
+						if vk == VK_SPACE && shouldExpectSentenceCap(fixedText) {
+							s.expectSentenceCap = true
+						}
+						s.tasks <- replaceTask{
+							hwnd:         hwnd,
+							eraseCount:   n,
+							targetLang:   curLang,
+							switchLayout: false,
+							text:         fixedText,
+							trailingVK:   uint16(vk),
+							countCorrect: true,
+						}
+						return true
+					}
+				}
+
 				// 1. Check layout switch
 				if targetLang, ok := s.detector.ShouldSwitch(s.buffer, curLang); ok {
 					newText := wordToString(s.buffer, targetLang)
+					if wantCap {
+						if capText, ok := capitalizeFirstRune(newText); ok {
+							newText = capText
+						}
+					}
 					n := len(s.buffer)
 					s.lastWord = append([]KeyPress(nil), s.buffer...)
 					s.lastWordLang = targetLang
@@ -480,6 +577,9 @@ func (s *Switcher) HandleKey(vk uint32) bool {
 					s.lastAutoCorrected = false
 					s.lastTrailingVK = uint16(vk)
 					s.buffer = s.buffer[:0]
+					if vk == VK_SPACE && shouldExpectSentenceCap(newText) {
+						s.expectSentenceCap = true
+					}
 					s.tasks <- replaceTask{
 						hwnd:         hwnd,
 						eraseCount:   n,
@@ -492,9 +592,14 @@ func (s *Switcher) HandleKey(vk uint32) bool {
 					return true
 				}
 
-				// 2. Check typo / case autocorrection (within current layout)
+				// 2. Check typo / case / hyphen autocorrection (within current layout)
 				if s.autoCorrect.Load() && s.corrector != nil && len(s.buffer) >= 3 {
 					if fixedText, ok := s.corrector.Correct(s.buffer, curLang); ok && fixedText != curWord {
+						if wantCap {
+							if capText, ok := capitalizeFirstRune(fixedText); ok {
+								fixedText = capText
+							}
+						}
 						n := len(s.buffer)
 						s.lastWord = append([]KeyPress(nil), s.buffer...)
 						s.lastWordLang = curLang
@@ -504,6 +609,9 @@ func (s *Switcher) HandleKey(vk uint32) bool {
 						s.lastFixedText = fixedText
 						s.lastTrailingVK = uint16(vk)
 						s.buffer = s.buffer[:0]
+						if vk == VK_SPACE && shouldExpectSentenceCap(fixedText) {
+							s.expectSentenceCap = true
+						}
 						s.tasks <- replaceTask{
 							hwnd:         hwnd,
 							eraseCount:   n,
@@ -517,7 +625,40 @@ func (s *Switcher) HandleKey(vk uint32) bool {
 					}
 				}
 			}
+
+			// 3. Auto-capitalize first word of a new sentence (after . ! ?)
+			if wantCap && !ignored {
+				if capText, ok := capitalizeFirstRune(curWord); ok && capText != curWord {
+					n := len(s.buffer)
+					s.lastWord = append([]KeyPress(nil), s.buffer...)
+					s.lastWordLang = curLang
+					s.lastSwitched = false
+					s.lastAutoCorrected = true
+					s.lastOrigText = curWord
+					s.lastFixedText = capText
+					s.lastTrailingVK = uint16(vk)
+					s.buffer = s.buffer[:0]
+					if vk == VK_SPACE && shouldExpectSentenceCap(capText) {
+						s.expectSentenceCap = true
+					}
+					s.tasks <- replaceTask{
+						hwnd:         hwnd,
+						eraseCount:   n,
+						targetLang:   curLang,
+						switchLayout: false,
+						text:         capText,
+						trailingVK:   uint16(vk),
+						countCorrect: true,
+					}
+					return true
+				}
+			}
+
+			if vk == VK_SPACE && shouldExpectSentenceCap(curWord) {
+				s.expectSentenceCap = true
+			}
 		}
+
 		s.lastWord = append([]KeyPress(nil), s.buffer...)
 		s.lastWordLang = curLang
 		s.lastSwitched = false
@@ -535,6 +676,7 @@ func (s *Switcher) HandleKey(vk uint32) bool {
 		s.buffer = s.buffer[:0]
 		s.lastSwitched = false
 		s.lastAutoCorrected = false
+		s.expectSentenceCap = false
 		return false
 	}
 
@@ -544,9 +686,15 @@ func (s *Switcher) HandleKey(vk uint32) bool {
 
 	if s.liveSwitch.Load() && len(s.buffer) >= 4 {
 		curWord := wordToString(s.buffer, curLang)
-		if !s.isIgnoredLocked(curWord) {
+		if !s.isIgnoredLocked(curWord) && !(s.corrector != nil && s.corrector.HasSnippetOrUserRule(curWord)) {
 			if targetLang, ok := s.detector.ShouldSwitchLive(s.buffer, curLang); ok {
 				newText := wordToString(s.buffer, targetLang)
+				if s.autoCapitalize.Load() && s.expectSentenceCap {
+					if capText, ok := capitalizeFirstRune(newText); ok {
+						newText = capText
+					}
+					s.expectSentenceCap = false
+				}
 				eraseCount := len(s.buffer) - 1 // current key is swallowed
 				s.lastWord = append([]KeyPress(nil), s.buffer...)
 				s.lastWordLang = targetLang

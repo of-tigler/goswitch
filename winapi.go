@@ -21,6 +21,7 @@ const (
 	WM_MBUTTONDOWN           = 0x0207
 	WM_INPUTLANGCHANGEREQUEST = 0x0050
 	WM_COMMAND                = 0x0111
+	WM_TIMER                  = 0x0113
 	WM_CLOSE                  = 0x0010
 	WM_DESTROY                = 0x0002
 	WM_SETFONT                = 0x0030
@@ -182,6 +183,8 @@ var (
 	procEmptyClipboard        = user32.NewProc("EmptyClipboard")
 	procGetClipboardData      = user32.NewProc("GetClipboardData")
 	procSetClipboardData      = user32.NewProc("SetClipboardData")
+	procSetTimer              = user32.NewProc("SetTimer")
+	procKillTimer             = user32.NewProc("KillTimer")
 
 	procGetStockObject = gdi32.NewProc("GetStockObject")
 
@@ -193,6 +196,7 @@ var (
 	procGlobalLock                 = kernel32.NewProc("GlobalLock")
 	procGlobalUnlock               = kernel32.NewProc("GlobalUnlock")
 	procGlobalFree                 = kernel32.NewProc("GlobalFree")
+	procBeep                       = kernel32.NewProc("Beep")
 
 	procShellNotifyIconW             = shell32.NewProc("Shell_NotifyIconW")
 	procSHQueryUserNotificationState = shell32.NewProc("SHQueryUserNotificationState")
@@ -670,15 +674,28 @@ func setClipboardText(s string) bool {
 	return true
 }
 
-// sendCtrlKey releases Shift if held (e.g. during Shift+Pause) and sends Ctrl+<vk>.
+// sendCtrlKey releases Shift/Alt if held (e.g. during Shift+Pause or Alt+Pause) and sends Ctrl+<vk>.
 func sendCtrlKey(vk uint16) {
 	inputs := []INPUT{
 		{Type: INPUT_KEYBOARD, Ki: KEYBDINPUT{WVk: VK_LSHIFT, DwFlags: KEYEVENTF_KEYUP, DwExtraInfo: MAGIC_EXTRA_INFO}},
 		{Type: INPUT_KEYBOARD, Ki: KEYBDINPUT{WVk: VK_RSHIFT, DwFlags: KEYEVENTF_KEYUP, DwExtraInfo: MAGIC_EXTRA_INFO}},
+		{Type: INPUT_KEYBOARD, Ki: KEYBDINPUT{WVk: VK_LMENU, DwFlags: KEYEVENTF_KEYUP, DwExtraInfo: MAGIC_EXTRA_INFO}},
+		{Type: INPUT_KEYBOARD, Ki: KEYBDINPUT{WVk: VK_RMENU, DwFlags: KEYEVENTF_KEYUP, DwExtraInfo: MAGIC_EXTRA_INFO}},
 		{Type: INPUT_KEYBOARD, Ki: KEYBDINPUT{WVk: VK_CONTROL, DwExtraInfo: MAGIC_EXTRA_INFO}},
 		{Type: INPUT_KEYBOARD, Ki: KEYBDINPUT{WVk: vk, DwExtraInfo: MAGIC_EXTRA_INFO}},
 		{Type: INPUT_KEYBOARD, Ki: KEYBDINPUT{WVk: vk, DwFlags: KEYEVENTF_KEYUP, DwExtraInfo: MAGIC_EXTRA_INFO}},
 		{Type: INPUT_KEYBOARD, Ki: KEYBDINPUT{WVk: VK_CONTROL, DwFlags: KEYEVENTF_KEYUP, DwExtraInfo: MAGIC_EXTRA_INFO}},
 	}
 	procSendInput.Call(uintptr(len(inputs)), uintptr(unsafe.Pointer(&inputs[0])), unsafe.Sizeof(inputs[0]))
+}
+
+// playFeedbackSound plays a short subtle tick on auto-switch or auto-correct without blocking input.
+func playFeedbackSound(isSwitch bool) {
+	freq := uintptr(650)
+	if isSwitch {
+		freq = 900
+	}
+	go func() {
+		procBeep.Call(freq, 22)
+	}()
 }

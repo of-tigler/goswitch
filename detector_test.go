@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func strToKeyPresses(s string, lang Lang) []KeyPress {
@@ -466,5 +467,91 @@ func TestSymbolMapping(t *testing.T) {
 			t.Errorf("mapKey(0x%X, shift=%v): got EN=%q RU=%q, want EN=%q RU=%q",
 				tc.vk, tc.shift, kp.EN, kp.RU, tc.wantEN, tc.wantRU)
 		}
+	}
+}
+
+func TestSnippets(t *testing.T) {
+	det, err := NewDetector()
+	if err != nil {
+		t.Fatalf("NewDetector failed: %v", err)
+	}
+	ac := NewAutoCorrector(det)
+	fixedTime := time.Date(2026, 12, 22, 14, 35, 0, 0, time.UTC)
+	ac.nowFunc = func() time.Time { return fixedTime }
+
+	rules := `
+;mail -> user@example.com
+;sign -> С уважением ({date})
+`
+	if err := ac.LoadUserRulesFromReader(strings.NewReader(rules)); err != nil {
+		t.Fatalf("LoadUserRulesFromReader failed: %v", err)
+	}
+
+	cases := []struct {
+		input   string
+		lang    Lang
+		wantOut string
+	}{
+		{";date", LangEN, "22.12.2026"},
+		{";isodate", LangEN, "2026-12-22"},
+		{";time", LangEN, "14:35"},
+		{";now", LangEN, "22.12.2026 14:35"},
+		{";mail", LangEN, "user@example.com"},
+		{";sign", LangEN, "С уважением (22.12.2026)"},
+	}
+	for _, tc := range cases {
+		if !ac.HasSnippetOrUserRule(tc.input) {
+			t.Errorf("HasSnippetOrUserRule(%q) = false, want true", tc.input)
+		}
+		keys := strToKeyPresses(tc.input, tc.lang)
+		got, ok := ac.Correct(keys, tc.lang)
+		if !ok || got != tc.wantOut {
+			t.Errorf("snippet(%q): got (%q, %v), want (%q, true)", tc.input, got, ok, tc.wantOut)
+		}
+	}
+}
+
+func TestSentenceCapitalization(t *testing.T) {
+	expectTrue := []string{"привет.", "дела?", "супер!", "hello.", "done!"}
+	for _, w := range expectTrue {
+		if !shouldExpectSentenceCap(w) {
+			t.Errorf("shouldExpectSentenceCap(%q) = false, want true", w)
+		}
+	}
+	expectFalse := []string{"привет", "...", "т.д.", "e.g.", "file.go", "Mr.", "Dr.", "г.", "ул.", "v1."}
+	for _, w := range expectFalse {
+		if shouldExpectSentenceCap(w) {
+			t.Errorf("shouldExpectSentenceCap(%q) = true, want false", w)
+		}
+	}
+
+	if got, ok := capitalizeFirstRune("как"); !ok || got != "Как" {
+		t.Errorf("capitalizeFirstRune('как') = (%q, %v), want ('Как', true)", got, ok)
+	}
+	if got, ok := capitalizeFirstRune("hello"); !ok || got != "Hello" {
+		t.Errorf("capitalizeFirstRune('hello') = (%q, %v), want ('Hello', true)", got, ok)
+	}
+	for _, skip := range []string{"Как", "my_var", "myFunc", "http://a", "v1"} {
+		if _, ok := capitalizeFirstRune(skip); ok {
+			t.Errorf("capitalizeFirstRune(%q) should return ok=false", skip)
+		}
+	}
+}
+
+func TestToggleStringCase(t *testing.T) {
+	s1 := ToggleStringCase("привет мир")
+	if s1 != "ПРИВЕТ МИР" {
+		t.Fatalf("step 1: got %q, want %q", s1, "ПРИВЕТ МИР")
+	}
+	s2 := ToggleStringCase(s1)
+	if s2 != "Привет мир" {
+		t.Fatalf("step 2: got %q, want %q", s2, "Привет мир")
+	}
+	s3 := ToggleStringCase(s2)
+	if s3 != "привет мир" {
+		t.Fatalf("step 3: got %q, want %q", s3, "привет мир")
+	}
+	if got := ToggleStringCase("ПРИВЕТ. КАК ДЕЛА?"); got != "Привет. Как дела?" {
+		t.Errorf("multi-sentence: got %q, want %q", got, "Привет. Как дела?")
 	}
 }

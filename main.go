@@ -20,15 +20,21 @@ const (
 	menuCheckUpdate       = 1006
 	menuAbout             = 1007
 	menuExit              = 1008
+
+	trayLangTimerID = 1
 )
 
 var (
-	globalSwitcher *Switcher
-	kbdHook        uintptr
-	mouseHook      uintptr
-	mainHWND       uintptr
-	iconActive     uintptr
-	iconPaused     uintptr
+	globalSwitcher  *Switcher
+	kbdHook         uintptr
+	mouseHook       uintptr
+	mainHWND        uintptr
+	iconEN          uintptr
+	iconRU          uintptr
+	iconGS          uintptr
+	iconPaused      uintptr
+	lastTrayLang    Lang
+	lastTrayEnabled bool
 )
 
 func kbdHookProc(nCode int32, wParam uintptr, lParam uintptr) uintptr {
@@ -184,14 +190,14 @@ func showAboutDialog(hwnd uintptr) {
 			"• Переключено слов: %d\n"+
 			"• Исправлено опечаток/регистра: %d\n\n"+
 			"Возможности:\n"+
-			"• Умное переключение раскладки (словари ~100 000 слов + N-gram модель + user_dict.txt).\n"+
-			"• Автоисправление: дефисы (какойто → какой-то, помоему → по-моему), апострофы (dont → don't), регистр (ПРивет → Привет, пРИВЕТ → Привет) и опечатки (привте/приивет → привет).\n"+
-			"• Pause/Break — перевод слова или откат с добавлением в исключения.\n"+
-			"• Shift + Pause/Break — перевод выделенного текста/фразы целиком.\n"+
-			"• Автопауза в полноэкранных играх (Game Mode) и OTA-обновления (Stable / Beta).\n\n"+
+			"• Живой индикатор раскладки EN (синий) / RU (красный) на иконке в трее.\n"+
+			"• Автоисправление: дефисы (какойто → какой-то), апострофы (dont → don't), регистр (ПРивет → Привет), автозаглавная после точки и опечатки.\n"+
+			"• Сниппеты в autocorrect.txt (;date, ;time, ;now, свои шаблоны с {date}/{time}).\n"+
+			"• Pause/Break — перевод слова или откат; Shift+Pause — перевод выделенного текста; Alt+Pause — смена регистра выделенного текста.\n"+
+			"• Game Mode, опциональный звук и OTA-обновления (Stable / Beta).\n\n"+
 			"Файл настроек:\n%s\n"+
 			"Пользовательский словарь:\n%s\n"+
-			"Правила автоисправления:\n%s",
+			"Сниппеты и опечатки:\n%s",
 		AppVersion,
 		globalSwitcher.SwitchCount(),
 		globalSwitcher.CorrectCount(),
@@ -214,6 +220,15 @@ func wndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	case WM_UPDATE_TRAY:
 		updateTrayIcon(hwnd)
 		return 0
+	case WM_TIMER:
+		if wParam == trayLangTimerID && globalSwitcher != nil {
+			_, curLang := getForegroundLang()
+			curEnabled := globalSwitcher.IsEnabled()
+			if curLang != lastTrayLang || curEnabled != lastTrayEnabled {
+				updateTrayIcon(hwnd)
+			}
+		}
+		return 0
 	case WM_DESTROY:
 		procPostQuitMessage.Call(0)
 		return 0
@@ -222,7 +237,21 @@ func wndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	return ret
 }
 
-func formatTrayTip() string {
+func selectTrayIcon(lang Lang, enabled bool) uintptr {
+	if !enabled {
+		return iconPaused
+	}
+	switch lang {
+	case LangEN:
+		return iconEN
+	case LangRU:
+		return iconRU
+	default:
+		return iconGS
+	}
+}
+
+func formatTrayTip(lang Lang) string {
 	swCount := int64(0)
 	acCount := int64(0)
 	enabled := true
@@ -235,34 +264,62 @@ func formatTrayTip() string {
 	if !enabled {
 		state = "ВЫКЛ"
 	}
-	return fmt.Sprintf("GoSwitch %s: %s | Перекл: %d | Опечатки: %d", AppVersion, state, swCount, acCount)
+	langTag := ""
+	if lang == LangEN {
+		langTag = " [EN]"
+	} else if lang == LangRU {
+		langTag = " [RU]"
+	}
+	return fmt.Sprintf("GoSwitch %s%s: %s | Перекл: %d | Опечатки: %d", AppVersion, langTag, state, swCount, acCount)
 }
 
 func updateTrayIcon(hwnd uintptr) {
+	_, curLang := getForegroundLang()
+	enabled := true
+	if globalSwitcher != nil {
+		enabled = globalSwitcher.IsEnabled()
+	}
+	lastTrayLang = curLang
+	lastTrayEnabled = enabled
+
 	var nid NOTIFYICONDATAW
 	nid.CbSize = uint32(unsafe.Sizeof(nid))
 	nid.HWnd = hwnd
 	nid.UID = 1
 	nid.UFlags = NIF_TIP | NIF_ICON
-	tip := formatTrayTip()
-	nid.HIcon = iconActive
-	if !globalSwitcher.IsEnabled() {
-		nid.HIcon = iconPaused
-	}
-	tipUTF16, _ := syscall.UTF16FromString(tip)
+	nid.HIcon = selectTrayIcon(curLang, enabled)
+	tipUTF16, _ := syscall.UTF16FromString(formatTrayTip(curLang))
 	copy(nid.SzTip[:], tipUTF16)
 	procShellNotifyIconW.Call(NIM_MODIFY, uintptr(unsafe.Pointer(&nid)))
 }
 
 func addTrayIcon(hwnd uintptr) {
-	iconActive = buildTrayIcon(true)
-	iconPaused = buildTrayIcon(false)
-	if iconActive == 0 {
-		iconActive, _, _ = procLoadIconW.Call(0, 32512)
+	iconEN = buildTrayIcon(LangEN, true)
+	iconRU = buildTrayIcon(LangRU, true)
+	iconGS = buildTrayIcon(LangUnknown, true)
+	iconPaused = buildTrayIcon(LangUnknown, false)
+
+	fallback, _, _ := procLoadIconW.Call(0, 32512)
+	if iconGS == 0 {
+		iconGS = fallback
+	}
+	if iconEN == 0 {
+		iconEN = iconGS
+	}
+	if iconRU == 0 {
+		iconRU = iconGS
 	}
 	if iconPaused == 0 {
-		iconPaused = iconActive
+		iconPaused = iconGS
 	}
+
+	_, curLang := getForegroundLang()
+	enabled := true
+	if globalSwitcher != nil {
+		enabled = globalSwitcher.IsEnabled()
+	}
+	lastTrayLang = curLang
+	lastTrayEnabled = enabled
 
 	var nid NOTIFYICONDATAW
 	nid.CbSize = uint32(unsafe.Sizeof(nid))
@@ -270,12 +327,8 @@ func addTrayIcon(hwnd uintptr) {
 	nid.UID = 1
 	nid.UFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP
 	nid.UCallbackMessage = WM_TRAYICON
-	tip := formatTrayTip()
-	nid.HIcon = iconActive
-	if !globalSwitcher.IsEnabled() {
-		nid.HIcon = iconPaused
-	}
-	tipUTF16, _ := syscall.UTF16FromString(tip)
+	nid.HIcon = selectTrayIcon(curLang, enabled)
+	tipUTF16, _ := syscall.UTF16FromString(formatTrayTip(curLang))
 	copy(nid.SzTip[:], tipUTF16)
 	procShellNotifyIconW.Call(NIM_ADD, uintptr(unsafe.Pointer(&nid)))
 }
@@ -286,11 +339,13 @@ func removeTrayIcon(hwnd uintptr) {
 	nid.HWnd = hwnd
 	nid.UID = 1
 	procShellNotifyIconW.Call(NIM_DELETE, uintptr(unsafe.Pointer(&nid)))
-	if iconActive != 0 {
-		procDestroyIcon.Call(iconActive)
-	}
-	if iconPaused != 0 && iconPaused != iconActive {
-		procDestroyIcon.Call(iconPaused)
+
+	destroyed := make(map[uintptr]bool)
+	for _, ic := range []uintptr{iconEN, iconRU, iconGS, iconPaused} {
+		if ic != 0 && !destroyed[ic] {
+			procDestroyIcon.Call(ic)
+			destroyed[ic] = true
+		}
 	}
 }
 
@@ -351,6 +406,9 @@ func main() {
 
 	addTrayIcon(mainHWND)
 	defer removeTrayIcon(mainHWND)
+	procSetTimer.Call(mainHWND, trayLangTimerID, 300, 0)
+	defer procKillTimer.Call(mainHWND, trayLangTimerID)
+
 	globalSwitcher.onSwitch = func() {
 		procPostMessageW.Call(mainHWND, WM_UPDATE_TRAY, 0, 0)
 	}
