@@ -14,6 +14,9 @@ func strToKeyPresses(s string, lang Lang) []KeyPress {
 	for _, r := range s {
 		found := false
 		for vk, m := range keyTable {
+			if vk >= 0x60 && vk <= 0x6F {
+				continue
+			}
 			if lang == LangEN {
 				if m.en == r {
 					kp, _ := mapKey(vk, false, false)
@@ -553,5 +556,70 @@ func TestToggleStringCase(t *testing.T) {
 	}
 	if got := ToggleStringCase("ПРИВЕТ. КАК ДЕЛА?"); got != "Привет. Как дела?" {
 		t.Errorf("multi-sentence: got %q, want %q", got, "Привет. Как дела?")
+	}
+}
+
+func TestDateSlashConversion(t *testing.T) {
+	det, err := NewDetector()
+	if err != nil {
+		t.Fatalf("NewDetector failed: %v", err)
+	}
+	ac := NewAutoCorrector(det)
+
+	// EN layout: 24/12/2026 -> 24.12.2026 (switches to RU)
+	for _, tc := range []struct {
+		in      string
+		wantOut string
+	}{
+		{"24/12/2026", "24.12.2026"},
+		{"01/05/26", "01.05.26"},
+		{"5/9/2026", "5.9.2026"},
+		{"(24/12/2026)", "(24.12.2026)"},
+	} {
+		keys := strToKeyPresses(tc.in, LangEN)
+		gotLang, gotSwitch := det.ShouldSwitch(keys, LangEN)
+		if !gotSwitch || gotLang != LangRU {
+			t.Errorf("ShouldSwitch(%q, EN) = (%v, %v), want (RU, true)", tc.in, gotLang, gotSwitch)
+			continue
+		}
+		if out := wordToString(keys, gotLang); out != tc.wantOut {
+			t.Errorf("wordToString(%q, RU) = %q, want %q", tc.in, out, tc.wantOut)
+		}
+	}
+
+	// Non-dates / invalid dates must NOT switch
+	for _, nonDate := range []string{"32/12/2026", "24/13/2026", "12/24/2026", "10/20", "1/2/3", "24.12.2026"} {
+		keys := strToKeyPresses(nonDate, LangEN)
+		if _, gotSwitch := det.ShouldSwitch(keys, LangEN); gotSwitch {
+			t.Errorf("ShouldSwitch(%q, EN) = true, want false", nonDate)
+		}
+	}
+
+	// Numpad keys: typing 24/12/2026 on Numpad produces valid KeyPresses and switches to 24.12.2026
+	numpadVKs := []uint32{0x62, 0x64, 0x6F, 0x61, 0x62, 0x6F, 0x62, 0x60, 0x62, 0x66}
+	var numpadKeys []KeyPress
+	for _, vk := range numpadVKs {
+		kp, ok := mapKey(vk, false, false)
+		if !ok {
+			t.Fatalf("mapKey(0x%X) failed", vk)
+		}
+		numpadKeys = append(numpadKeys, kp)
+	}
+	if gotLang, gotSwitch := det.ShouldSwitch(numpadKeys, LangEN); !gotSwitch || gotLang != LangRU || wordToString(numpadKeys, gotLang) != "24.12.2026" {
+		t.Errorf("Numpad 24/12/2026: got (%v, %v, %q), want (RU, true, 24.12.2026)", gotLang, gotSwitch, wordToString(numpadKeys, gotLang))
+	}
+
+	// RU layout autocorrect: 24/12/2026 -> 24.12.2026
+	ruDateKeys := strToKeyPresses("24/12/2026", LangRU)
+	if got, ok := ac.Correct(ruDateKeys, LangRU); !ok || got != "24.12.2026" {
+		t.Errorf("AutoCorrect(24/12/2026, RU) = (%q, %v), want (24.12.2026, true)", got, ok)
+	}
+
+	// Shift+Pause selection conversion
+	if out, lang := ConvertStringLayout("24/12/2026"); out != "24.12.2026" || lang != LangRU {
+		t.Errorf("ConvertStringLayout('24/12/2026') = (%q, %v), want ('24.12.2026', RU)", out, lang)
+	}
+	if out, lang := ConvertStringLayout("24.12.2026"); out != "24/12/2026" || lang != LangEN {
+		t.Errorf("ConvertStringLayout('24.12.2026') = (%q, %v), want ('24/12/2026', EN)", out, lang)
 	}
 }

@@ -383,6 +383,21 @@ func (ac *AutoCorrector) Correct(keys []KeyPress, curLang Lang) (string, bool) {
 		return "", false
 	}
 
+	// In RU layout, convert slash dates (e.g. typed via Numpad '/' or Shift+\): 24/12/2026 -> 24.12.2026
+	if curLang == LangRU && strings.ContainsRune(raw, '/') {
+		sIdx, eIdx := 0, len(keys)
+		for sIdx < eIdx && isOuterPunctKey(keys[sIdx], LangRU) && keys[sIdx].RU != '/' {
+			sIdx++
+		}
+		for eIdx > sIdx && isOuterPunctKey(keys[eIdx-1], LangRU) && keys[eIdx-1].RU != '/' {
+			eIdx--
+		}
+		coreDate := wordToString(keys[sIdx:eIdx], LangRU)
+		if isSlashDate(coreDate) {
+			return wordToString(keys[:sIdx], LangRU) + strings.ReplaceAll(coreDate, "/", ".") + wordToString(keys[eIdx:], LangRU), true
+		}
+	}
+
 	if isCodeOrLiteralToken(keys, raw, curLang) {
 		return "", false
 	}

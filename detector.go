@@ -616,12 +616,66 @@ func (d *Detector) isDotIdentifierEN(s string) bool {
 	return validParts == len(parts)
 }
 
+// isSlashDate returns true if s is a valid DD/MM/YYYY or DD/MM/YY date (e.g. "24/12/2026", "01/05/26").
+func isSlashDate(s string) bool {
+	return isDelimitedDate(s, '/')
+}
+
+// isDotDate returns true if s is a valid DD.MM.YYYY or DD.MM.YY date (e.g. "24.12.2026").
+func isDotDate(s string) bool {
+	return isDelimitedDate(s, '.')
+}
+
+func isDelimitedDate(s string, sep byte) bool {
+	parts := strings.Split(s, string(sep))
+	if len(parts) != 3 {
+		return false
+	}
+	day, ok1 := parseSmallDigits(parts[0], 1, 2)
+	month, ok2 := parseSmallDigits(parts[1], 1, 2)
+	if !ok1 || !ok2 || day < 1 || day > 31 || month < 1 || month > 12 {
+		return false
+	}
+	if len(parts[2]) == 2 {
+		_, ok3 := parseSmallDigits(parts[2], 2, 2)
+		return ok3
+	}
+	if len(parts[2]) == 4 {
+		year, ok3 := parseSmallDigits(parts[2], 4, 4)
+		return ok3 && year >= 1900 && year <= 2199
+	}
+	return false
+}
+
+func parseSmallDigits(s string, minLen, maxLen int) (int, bool) {
+	if len(s) < minLen || len(s) > maxLen {
+		return 0, false
+	}
+	val := 0
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return 0, false
+		}
+		val = val*10 + int(s[i]-'0')
+	}
+	return val, true
+}
+
 func (d *Detector) ShouldSwitch(keys []KeyPress, curLang Lang) (Lang, bool) {
 	if len(keys) < 2 {
 		return curLang, false
 	}
 
 	rawCurStr := wordToString(keys, curLang)
+
+	// Date typed with '/' in EN layout (where '/' is the RU '.' key): 24/12/2026 -> 24.12.2026
+	if curLang == LangEN {
+		coreDate := trimOuterPunct(keys, LangEN)
+		if len(coreDate) >= 6 && isSlashDate(wordToString(coreDate, LangEN)) {
+			return LangRU, true
+		}
+	}
+
 	if isCodeOrLiteralToken(keys, rawCurStr, curLang) {
 		return curLang, false
 	}

@@ -86,6 +86,20 @@ var keyTable = map[uint32]keyMapping{
 	0xBD: {'-', '_', '-', '_', false, false},  // VK_OEM_MINUS
 	0xBF: {'/', '?', '.', ',', false, false},  // VK_OEM_2
 	0xDC: {'\\', '|', '\\', '/', false, false}, // VK_OEM_5
+
+	// Numpad keys (so dates/numbers typed on Numpad work with Pause/Break & auto-conversion)
+	0x60: {'0', '0', '0', '0', false, false}, // VK_NUMPAD0
+	0x61: {'1', '1', '1', '1', false, false}, // VK_NUMPAD1
+	0x62: {'2', '2', '2', '2', false, false}, // VK_NUMPAD2
+	0x63: {'3', '3', '3', '3', false, false}, // VK_NUMPAD3
+	0x64: {'4', '4', '4', '4', false, false}, // VK_NUMPAD4
+	0x65: {'5', '5', '5', '5', false, false}, // VK_NUMPAD5
+	0x66: {'6', '6', '6', '6', false, false}, // VK_NUMPAD6
+	0x67: {'7', '7', '7', '7', false, false}, // VK_NUMPAD7
+	0x68: {'8', '8', '8', '8', false, false}, // VK_NUMPAD8
+	0x69: {'9', '9', '9', '9', false, false}, // VK_NUMPAD9
+	0x6E: {'.', '.', ',', ',', false, false}, // VK_DECIMAL
+	0x6F: {'/', '/', '.', '.', false, false}, // VK_DIVIDE
 }
 
 func mapKey(vk uint32, shift, caps bool) (KeyPress, bool) {
@@ -201,6 +215,16 @@ func ConvertStringLayout(s string) (string, Lang) {
 			latCount++
 		} else if (r >= 'а' && r <= 'я') || (r >= 'А' && r <= 'Я') || r == 'ё' || r == 'Ё' {
 			cyrCount++
+		}
+	}
+
+	if latCount == 0 && cyrCount == 0 {
+		trimmed := strings.TrimSpace(s)
+		if isDotDate(trimmed) {
+			return strings.ReplaceAll(s, ".", "/"), LangEN
+		}
+		if isSlashDate(trimmed) {
+			return strings.ReplaceAll(s, "/", "."), LangRU
 		}
 	}
 
