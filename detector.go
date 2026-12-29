@@ -478,27 +478,27 @@ var forceSwitch2ENtoRU = map[string]bool{
 
 // Common 2-letter English words when typed in RU layout
 var forceSwitch2RUtoEN = map[string]bool{
-	"рш": true, // hi
-	"тщ": true, // no
-	"пщ": true, // go
-	"вщ": true, // do
-	"ша": true, // if
-	"шт": true, // in
-	"шы": true, // is
-	"ше": true, // it
-	"ещ": true, // to
-	"ща": true, // of
-	"щт": true, // on
-	"щк": true, // or
-	"гз": true, // up
-	"ьн": true, // my
-	"ьу": true, // me
-	"цу": true, // we
-	"ру": true, // he
-	"ин": true, // by
-	"фы": true, // as
-	"фе": true, // at
-	"щл": true, // ok
+	"рш": true,  // hi
+	"тщ": true,  // no
+	"пщ": true,  // go
+	"вщ": true,  // do
+	"ша": true,  // if
+	"шт": false, // конфликт с "шт" (штук) - не трогаем
+	"шы": true,  // is
+	"ше": true,  // it
+	"ещ": true,  // to
+	"ща": false, // конфликт с "ща" (сейчас) - не трогаем
+	"щт": true,  // on
+	"щк": true,  // or
+	"гз": true,  // up
+	"ьн": true,  // my
+	"ьу": true,  // me
+	"цу": true,  // we
+	"ру": true,  // he
+	"ин": true,  // by
+	"фы": true,  // as
+	"фе": true,  // at
+	"щл": true,  // ok
 }
 
 // isCodeOrLiteralToken returns true if keys represent numbers, URLs, paths, emails,

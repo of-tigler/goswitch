@@ -126,6 +126,11 @@ func TestDetector(t *testing.T) {
 		{"взгляд", LangRU, false, LangRU, "взгляд"},
 		{"мгновенно", LangRU, false, LangRU, "мгновенно"},
 		{"сгладить", LangRU, false, LangRU, "сгладить"},
+		{"ща", LangRU, false, LangRU, "ща"},
+		{"щас", LangRU, false, LangRU, "щас"},
+		{"шт", LangRU, false, LangRU, "шт"},
+		{"of", LangEN, false, LangEN, "of"},
+		{"in", LangEN, false, LangEN, "in"},
 	}
 
 	for _, tc := range tests {
@@ -572,6 +577,7 @@ func TestDateSlashConversion(t *testing.T) {
 		wantOut string
 	}{
 		{"24/12/2026", "24.12.2026"},
+		{"24/10/2026", "24.10.2026"},
 		{"01/05/26", "01.05.26"},
 		{"5/9/2026", "5.9.2026"},
 		{"(24/12/2026)", "(24.12.2026)"},

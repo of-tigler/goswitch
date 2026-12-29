@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	AppVersion       = "v1.4.1"
+	AppVersion       = "v1.4.2"
 	DefaultUpdateURL = "https://api.github.com/repos/of-tigler/goswitch/releases/latest"
 )
 
